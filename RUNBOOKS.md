@@ -232,7 +232,7 @@ Portainer, UFW, and other existing edge services.
    ```bash
    curl -v --connect-timeout 5 --max-time 20 \
      --connect-to robin-test.internal-apps.aws.internal.bloomingcolor.com:443:10.130.10.101:8443 \
-     https://robin-test.internal-apps.aws.internal.bloomingcolor.com/
+     https://robin-test.internal-apps.aws.internal.bloomingcolor.com/ask
    ```
 
    Replace the host/listener for the approved pilot and site. Do not use `-k`/`--insecure`. The CLI `test` command
@@ -325,7 +325,7 @@ force site-wide lease renewal.
 
 ### Fire TV and client acceptance
 
-Use the existing application URL, e.g. `https://robin.internal-apps.aws.internal.bloomingcolor.com/`, from an
+Use the existing application URL, e.g. `https://robin.internal-apps.aws.internal.bloomingcolor.com/ask`, from an
 Amazon Fire TV with no NetBird client. Verify local DNS answer, certificate trust without a warning, authentication,
 dashboard content, APIs/static assets, WebSockets if used, refresh, Internet access, and recovery after client reboot,
 gateway restart, and a temporary upstream outage. Identify and approve any additional application hostnames required

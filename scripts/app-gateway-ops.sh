@@ -941,6 +941,14 @@ cmd_quick_status() {
   say "Internal Apps Gateway: Enabled; container ${status:-not created}"
 }
 
+application_probe_path() {
+  case "$1" in
+    robin.internal-apps.aws.internal.bloomingcolor.com|\
+      robin-test.internal-apps.aws.internal.bloomingcolor.com) printf '/ask' ;;
+    *) printf '/' ;;
+  esac
+}
+
 cmd_test() {
   validate_config
   [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || die "Gateway is disabled in desired configuration"
@@ -950,14 +958,15 @@ cmd_test() {
   command_exists curl || die "curl is required for TLS validation"
   command_exists openssl || die "openssl is required for negative SNI tests"
   command_exists timeout || die "timeout is required for bounded negative tests"
-  local hostname status output
+  local hostname status output path
   local -a hostnames=()
   IFS=',' read -r -a hostnames <<< "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
   for hostname in "${hostnames[@]}"; do
+    path="$(application_probe_path "$hostname")"
     if status="$(curl --silent --show-error --connect-timeout 5 --max-time 20 \
       --connect-to "$hostname:443:${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
-      --output /dev/null --write-out '%{http_code}' "https://$hostname/")"; then
-      say "PASS: TLS certificate and hostname verified for $hostname (HTTP $status)."
+      --output /dev/null --write-out '%{http_code}' "https://$hostname$path")"; then
+      say "PASS: TLS certificate and hostname verified for $hostname$path (HTTP $status)."
     else
       die "TLS/application probe failed for $hostname"
     fi

@@ -9,7 +9,8 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway" "$TEST_ROOT/mock-bin"
 MOCK_UFW_RULES="$TEST_ROOT/mock-ufw-rules"
 MOCK_SUDO_LOG="$TEST_ROOT/mock-sudo.log"
-export MOCK_UFW_RULES MOCK_SUDO_LOG
+MOCK_CURL_LOG="$TEST_ROOT/mock-curl.log"
+export MOCK_UFW_RULES MOCK_SUDO_LOG MOCK_CURL_LOG
 cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ui.sh" "$TEST_ROOT/scripts/"
@@ -19,7 +20,15 @@ printf 'UNRELATED_TEST_KEY=keep-this-value\n' > "$TEST_ROOT/.env"
 printf 'UNRELATED_TEST_KEY=template-value\n' > "$TEST_ROOT/env_example.txt"
 cat > "$TEST_ROOT/mock-bin/docker" <<'EOF'
 #!/usr/bin/env bash
-exit 1
+[[ "${MOCK_DOCKER_MODE:-}" == "gateway-test" ]] || exit 1
+case "$*" in
+  info) exit 0 ;;
+  "context show") printf 'default\n' ;;
+  "context inspect default --format {{.Endpoints.docker.Host}}") printf 'unix:///var/run/docker.sock\n' ;;
+  "compose version") printf 'Docker Compose version v2\n' ;;
+  "inspect --format {{.State.Running}} bcl-app-gateway") printf 'true\n' ;;
+  *) exit 1 ;;
+esac
 EOF
 cat > "$TEST_ROOT/mock-bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -62,7 +71,26 @@ case "${1:-}" in
   *) exit 1 ;;
 esac
 EOF
-chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo" "$TEST_ROOT/mock-bin/ip" "$TEST_ROOT/mock-bin/ufw"
+cat > "$TEST_ROOT/mock-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+url=""
+for arg in "$@"; do url="$arg"; done
+printf '%s\n' "$url" >> "$MOCK_CURL_LOG"
+printf '200'
+EOF
+cat > "$TEST_ROOT/mock-bin/openssl" <<'EOF'
+#!/usr/bin/env bash
+printf 'connect: Connection refused\n'
+exit 1
+EOF
+cat > "$TEST_ROOT/mock-bin/timeout" <<'EOF'
+#!/usr/bin/env bash
+shift
+[[ "${1:-}" == "bash" ]] && exit 0
+exec "$@"
+EOF
+chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo" "$TEST_ROOT/mock-bin/ip" \
+  "$TEST_ROOT/mock-bin/ufw" "$TEST_ROOT/mock-bin/curl" "$TEST_ROOT/mock-bin/openssl" "$TEST_ROOT/mock-bin/timeout"
 export PATH="$TEST_ROOT/mock-bin:/usr/bin:/bin"
 
 gateway() { bash "$TEST_ROOT/scripts/app-gateway-ops.sh" "$@"; }
@@ -101,6 +129,7 @@ fi
 
 gateway enable robin.internal-apps.aws.internal.bloomingcolor.com --yes
 gateway enable robin-test.internal-apps.aws.internal.bloomingcolor.com --allow-test --yes
+gateway enable ai-gateway.internal-apps.aws.internal.bloomingcolor.com --yes
 gateway enable-gateway --yes
 gateway set-port 8443 --yes
 validation_output="$(gateway validate)" || fail_test "valid enabled config should validate"
@@ -126,6 +155,15 @@ if MOCK_UFW_INACTIVE=1 gateway allow-ports --yes >/dev/null 2>&1; then
   fail_test "inactive UFW must not be modified"
 fi
 [[ "$(wc -l < "$MOCK_UFW_RULES")" -eq 2 ]] || fail_test "inactive UFW must leave configured rules unchanged"
+
+DOCKER_HOST= DOCKER_CONTEXT= MOCK_DOCKER_MODE=gateway-test gateway test >/dev/null \
+  || fail_test "gateway TLS probes should succeed with mocked services"
+grep -Fxq 'https://robin.internal-apps.aws.internal.bloomingcolor.com/ask' "$MOCK_CURL_LOG" \
+  || fail_test "Robin production probe should use /ask"
+grep -Fxq 'https://robin-test.internal-apps.aws.internal.bloomingcolor.com/ask' "$MOCK_CURL_LOG" \
+  || fail_test "Robin test probe should use /ask"
+grep -Fxq 'https://ai-gateway.internal-apps.aws.internal.bloomingcolor.com/' "$MOCK_CURL_LOG" \
+  || fail_test "non-Robin app probes should keep the root path"
 
 rendered="$(gateway render)"
 grep -Fq 'tcp/10.130.10.101:8443' <<< "$rendered" || fail_test "listener binding should be site-specific"
