@@ -1,0 +1,5 @@
+.env
+app-gateway/gateway.env
+app-gateway/generated/
+app-gateway/backups/
+diagnostics/app-gateway-*

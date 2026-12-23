@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SOURCE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway" "$TEST_ROOT/mock-bin"
+cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/scripts/edge-node-ops.sh" "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/app-gateway/applications.conf" "$TEST_ROOT/app-gateway/"
+cp "$SOURCE_ROOT/app-gateway/gateway.env.example" "$TEST_ROOT/app-gateway/"
+printf 'UNRELATED_TEST_KEY=keep-this-value\n' > "$TEST_ROOT/.env"
+printf 'UNRELATED_TEST_KEY=template-value\n' > "$TEST_ROOT/env_example.txt"
+cat > "$TEST_ROOT/mock-bin/docker" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat > "$TEST_ROOT/mock-bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo"
+export PATH="$TEST_ROOT/mock-bin:/usr/bin:/bin"
+
+gateway() { bash "$TEST_ROOT/scripts/app-gateway-ops.sh" "$@"; }
+fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+catalog="$(gateway catalog)"
+[[ "$(grep -cE '^(production|test)[[:space:]]' <<< "$catalog")" -eq 6 ]] || fail_test "catalog should list six hostnames"
+[[ "$(grep -c '^test[[:space:]]' <<< "$catalog")" -eq 3 ]] || fail_test "catalog should classify three test hostnames"
+
+gateway init --site LOU
+[[ "$(stat -c '%a' "$TEST_ROOT/app-gateway/gateway.env")" == 600 ]] || fail_test "gateway.env should be mode 600"
+grep -Fxq 'APP_GATEWAY_ENABLED=false' "$TEST_ROOT/app-gateway/gateway.env" || fail_test "new config should be disabled"
+grep -Fxq 'APP_GATEWAY_ENABLED_HOSTNAMES=' "$TEST_ROOT/app-gateway/gateway.env" || fail_test "new config should have no enabled apps"
+validation_output="$(gateway validate)" || fail_test "disabled default config should validate"
+grep -q 'PASS: gateway environment' <<< "$validation_output" || fail_test "disabled default config should validate"
+if gateway enable-gateway --yes >/dev/null 2>&1; then fail_test "gateway cannot be enabled before an app is selected"; fi
+
+cp "$TEST_ROOT/app-gateway/gateway.env" "$TEST_ROOT/config.before-reinit"
+if gateway init --site LOM >/dev/null 2>&1; then fail_test "init must preserve existing site configuration"; fi
+cmp -s "$TEST_ROOT/config.before-reinit" "$TEST_ROOT/app-gateway/gateway.env" || fail_test "failed init changed configuration"
+
+if gateway enable robin-test.internal-apps.aws.internal.bloomingcolor.com --yes >/dev/null 2>&1; then
+  fail_test "test application requires --allow-test"
+fi
+if gateway enable unknown.internal-apps.aws.internal.bloomingcolor.com --yes >/dev/null 2>&1; then
+  fail_test "unlisted hostname must be rejected"
+fi
+if gateway enable robin.internal-apps.aws.internal.bloomingcolor.com >/dev/null 2>&1; then
+  fail_test "noninteractive enable requires --yes"
+fi
+
+gateway enable robin.internal-apps.aws.internal.bloomingcolor.com --yes
+gateway enable robin-test.internal-apps.aws.internal.bloomingcolor.com --allow-test --yes
+gateway enable-gateway --yes
+gateway set-port 8443 --yes
+validation_output="$(gateway validate)" || fail_test "valid enabled config should validate"
+grep -q 'PASS: gateway environment' <<< "$validation_output" || fail_test "valid enabled config should validate"
+
+rendered="$(gateway render)"
+grep -Fq 'tcp/10.130.10.101:8443' <<< "$rendered" || fail_test "listener binding should be site-specific"
+grep -Fq 'robin.internal-apps.aws.internal.bloomingcolor.com' <<< "$rendered" || fail_test "production SNI should be rendered"
+grep -Fq 'robin-test.internal-apps.aws.internal.bloomingcolor.com' <<< "$rendered" || fail_test "explicit test SNI should be rendered"
+grep -Fq 'proxy tcp/100.115.206.224:443' <<< "$rendered" || fail_test "upstream should be fixed"
+grep -Fq '        close' <<< "$rendered" || fail_test "unmatched connections should be closed"
+! grep -Eq '(^|[[:space:]])(http|tls)[[:space:]]*\{' <<< "$rendered" || fail_test "Caddyfile must not configure HTTP or TLS termination"
+
+cp "$TEST_ROOT/app-gateway/gateway.env" "$TEST_ROOT/config.valid"
+sed -i 's/^APP_GATEWAY_LISTEN_PORT=.*/APP_GATEWAY_LISTEN_PORT=65536/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "out-of-range port must fail validation"; fi
+cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
+sed -i 's/^APP_GATEWAY_ENABLED_HOSTNAMES=.*/APP_GATEWAY_ENABLED_HOSTNAMES=robin.internal-apps.aws.internal.bloomingcolor.com,robin.internal-apps.aws.internal.bloomingcolor.com/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "duplicate enabled hostnames must fail validation"; fi
+cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
+sed -i 's/^APP_GATEWAY_LISTEN_PORT=.*/APP_GATEWAY_LISTEN_PORT=443;touch/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "configuration directive injection must fail validation"; fi
+cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
+sed -i 's/^APP_GATEWAY_CPU_LIMIT=.*/APP_GATEWAY_CPU_LIMIT=0.0/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "zero CPU limit must fail validation"; fi
+cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
+sed -i 's/^APP_GATEWAY_MEMORY_LIMIT=.*/APP_GATEWAY_MEMORY_LIMIT=0M/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "zero memory limit must fail validation"; fi
+cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
+
+mkdir -p "$TEST_ROOT/lom/scripts" "$TEST_ROOT/lom/app-gateway"
+cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/lom/scripts/"
+cp "$SOURCE_ROOT/app-gateway/applications.conf" "$TEST_ROOT/lom/app-gateway/"
+bash "$TEST_ROOT/lom/scripts/app-gateway-ops.sh" init --site LOM >/dev/null
+grep -Fxq 'APP_GATEWAY_LISTEN_IP=192.9.200.249' "$TEST_ROOT/lom/app-gateway/gateway.env" \
+  || fail_test "Lombard initialization should use its site listener"
+bash "$TEST_ROOT/lom/scripts/app-gateway-ops.sh" validate >/dev/null \
+  || fail_test "Lombard default config should validate"
+
+before_env="$(sha256sum "$TEST_ROOT/.env" | cut -d ' ' -f 1)"
+bash "$TEST_ROOT/scripts/edge-node-ops.sh" app-gateway catalog >/dev/null
+after_env="$(sha256sum "$TEST_ROOT/.env" | cut -d ' ' -f 1)"
+[[ "$before_env" == "$after_env" ]] || fail_test "gateway command dispatch must not rewrite the main .env"
+
+printf 'PASS: app-gateway unit and CLI regression tests\n'

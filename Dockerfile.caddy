@@ -1,0 +1,30 @@
+FROM caddy:2.11.9-builder-alpine@sha256:69a8293c8033dcb916b134efb57d0092ebc9f6aa1535d2dda8bda4e1f3eef003 AS builder
+
+ARG CADDY_VERSION=2.11.9
+ARG CADDY_L4_REVISION=83261eddca6a4a20bcdb8790f6393d9e6f140abf
+
+RUN xcaddy build \
+      --with "github.com/mholt/caddy-l4@${CADDY_L4_REVISION}" \
+    && ./caddy version | grep -F "v${CADDY_VERSION}" \
+    && ./caddy list-modules | grep -Fx 'layer4.handlers.proxy' \
+    && ./caddy list-modules | grep -Fx 'layer4.handlers.close' \
+    && ./caddy list-modules | grep -Fx 'layer4.matchers.tls.handshake_match.sni' \
+    && install -D -m 0755 ./caddy /out/caddy
+
+FROM caddy:2.11.9-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424
+
+ARG CADDY_VERSION=2.11.9
+ARG CADDY_L4_REVISION=83261eddca6a4a20bcdb8790f6393d9e6f140abf
+
+LABEL org.opencontainers.image.title="BloomingEdge Internal Apps Gateway" \
+      org.opencontainers.image.description="Caddy Layer 4 TLS passthrough gateway" \
+      org.opencontainers.image.version="${CADDY_VERSION}" \
+      org.opencontainers.image.source="https://github.com/BloomingColorInc/bcl-edge-node-build" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      com.bloomingcolor.caddy-l4.revision="${CADDY_L4_REVISION}"
+
+COPY --from=builder /out/caddy /usr/bin/caddy
+
+USER caddy
+ENTRYPOINT ["/usr/bin/caddy"]
+CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

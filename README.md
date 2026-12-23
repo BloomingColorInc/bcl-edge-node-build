@@ -26,6 +26,7 @@ Primary functions:
 * Remote User Access
 * LibreNMS Distributed Poller
 * Portainer Server
+* Optional, independently managed Internal Apps Gateway
 * Maintenance Automation
 * Emergency GUI Administration
 
@@ -471,6 +472,100 @@ Aliases:
 
 If omitted, the default poller group is `1`.
 
+### Internal Apps Gateway (optional)
+
+The optional gateway provides LAN clients without NetBird access to specifically enabled Blooming Color internal
+applications. Caddy Layer 4 inspects TLS ClientHello SNI and forwards the unchanged TLS stream to the fixed AWS
+NetBird ingress `100.115.206.224:443`; TLS is still terminated by the existing AWS Caddy instance. The edge node
+does not store certificates or application credentials.
+
+The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
+deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
+to the configured site LAN address and TCP port; it does not publish ports, configure host routes, or manage NetBird,
+Docker, the host firewall, DNS, DHCP, AWS, or the existing `edge-node` Compose project.
+
+Known listener addresses:
+
+| Site | Host | LAN listener |
+| --- | --- | --- |
+| LOU | `bcl-edge-lou-01` | `10.130.10.101` |
+| LOM | `bcl-edge-lom-01` | `192.9.200.249` |
+
+The version-controlled application inventory is in `app-gateway/applications.conf`. It lists three production and
+three test hostnames. No application is enabled by default; enabling a test hostname requires `--allow-test`.
+An SNI allowlist is not a substitute for AWS-side host routing, application authentication/authorization, or
+production/test isolation. See [RUNBOOKS.md](RUNBOOKS.md#internal-apps-gateway) before piloting.
+
+Gateway commands are handled by `scripts/app-gateway-ops.sh`. This direct command path bypasses the legacy
+`check_required_files()` synchronization and does not create or rewrite the repository `.env`. The existing
+interactive `edge-node-ops.sh` menu retains its legacy startup behavior, including `.env` synchronization; invoke
+gateway commands directly when that side effect is not wanted. The general bootstrap and repair workflow do not
+install or activate the gateway.
+
+Example configuration and status commands:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway init --site LOU
+bash scripts/edge-node-ops.sh app-gateway status
+bash scripts/edge-node-ops.sh app-gateway catalog
+bash scripts/edge-node-ops.sh app-gateway validate
+bash scripts/edge-node-ops.sh app-gateway preflight
+```
+
+Initialization creates `app-gateway/gateway.env` with mode `600`, disabled and with no enabled hostnames. It refuses
+to overwrite an existing file. Review and approve application selection before enabling it:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway enable robin.internal-apps.aws.internal.bloomingcolor.com
+bash scripts/edge-node-ops.sh app-gateway enable robin-test.internal-apps.aws.internal.bloomingcolor.com --allow-test
+bash scripts/edge-node-ops.sh app-gateway enable-gateway
+bash scripts/edge-node-ops.sh app-gateway validate
+bash scripts/edge-node-ops.sh app-gateway preflight
+bash scripts/edge-node-ops.sh app-gateway baseline
+bash scripts/edge-node-ops.sh app-gateway build
+bash scripts/edge-node-ops.sh app-gateway deploy
+```
+
+Interactive mutations prompt for confirmation. Noninteractive mutations require `--yes`; enabling a test hostname
+also requires `--allow-test`. Build and deployment are separate actions. Build only on a development workstation or
+an approved maintenance window because compiling Caddy can consume substantial CPU, memory, bandwidth, and disk.
+The deployment command never builds implicitly. Configuration edits do not restart a running gateway; use `deploy`
+(or `apply`) explicitly to validate and apply them. `disable-gateway` explicitly stops the gateway container and
+sets desired state disabled; `stop` leaves the desired configuration enabled for a later explicit start.
+
+The image uses Caddy `2.11.9` and caddy-l4 commit
+`83261eddca6a4a20bcdb8790f6393d9e6f140abf`, with amd64-pinned official Caddy base-image digests. caddy-l4 is an
+experimental plugin whose API can change. Review its upstream compatibility and pin updates before rebuilding.
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway test
+bash scripts/edge-node-ops.sh app-gateway verify
+bash scripts/edge-node-ops.sh app-gateway logs
+bash scripts/edge-node-ops.sh app-gateway stop
+bash scripts/edge-node-ops.sh app-gateway remove
+```
+
+`remove` removes only the gateway container; it preserves the image, site configuration, generated config, and
+rollback snapshots. It does not remove volumes or alter other containers.
+
+The repository includes an offline CLI/configuration regression test:
+
+```bash
+bash tests/test-app-gateway-ops.sh
+```
+
+An optional Docker integration test requires the locally built image, Docker Compose, OpenSSL, curl, and free
+loopback TCP ports `18443`/`18444`. It starts a temporary TLS upstream and isolated test Compose project; run it
+only when that local activity is acceptable:
+
+```bash
+bash tests/test-app-gateway-integration.sh --yes
+```
+
+No firewall, DNS, DHCP, or NetBird policy is changed automatically. Local DNS overrides, host firewall source
+restrictions, and DHCP resolver distribution are separate, explicitly approved rollout stages. Do not run the
+general bootstrap or repair mode as part of gateway deployment.
+
 ---
 
 # 7. Configure Networking
@@ -799,6 +894,7 @@ The menu provides high-level operations for:
 * Docker stack lifecycle (`up`, `down`, `restart`, `pull`, status, and logs)
 * NetBird peer operations (`status`, `up` with setup key, `down`, and service restart)
 * Quick node health checks for core services and containers
+* Optional Internal Apps Gateway operations (independent Compose project)
 
 ---
 

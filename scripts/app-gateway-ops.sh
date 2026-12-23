@@ -1,0 +1,1181 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+APP_GATEWAY_DIR="$REPO_ROOT/app-gateway"
+CONFIG_FILE="$APP_GATEWAY_DIR/gateway.env"
+CATALOG_FILE="$APP_GATEWAY_DIR/applications.conf"
+GENERATED_DIR="$APP_GATEWAY_DIR/generated"
+GENERATED_CADDYFILE="$GENERATED_DIR/Caddyfile"
+BACKUP_DIR="$APP_GATEWAY_DIR/backups"
+DIAGNOSTICS_DIR="$REPO_ROOT/diagnostics"
+COMPOSE_FILE="$REPO_ROOT/docker-compose.app-gateway.yml"
+PROJECT_NAME="edge-app-gateway"
+SERVICE_NAME="app-gateway"
+CONTAINER_NAME="bcl-app-gateway"
+IMAGE_NAME="bcl-app-gateway:local"
+UPSTREAM_IP="100.115.206.224"
+declare -A CFG=()
+declare -A CATALOG=()
+declare -A CATALOG_KIND=()
+declare -A STATE=()
+declare -a DOCKER_CMD=()
+DOCKER_ENDPOINT=""
+TEMP_CANDIDATE=""
+trap '[[ -z "$TEMP_CANDIDATE" ]] || rm -f -- "$TEMP_CANDIDATE"' EXIT
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'WARN: %s\n' "$*" >&2; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+command_exists() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/app-gateway-ops.sh COMMAND [OPTIONS]
+
+Configuration:
+  init --site LOU|LOM                 Create a disabled site configuration
+  catalog                             List the approved hostname catalog
+  enabled                             List currently enabled hostnames
+  enable HOSTNAME [--allow-test]      Enable an approved hostname
+  disable HOSTNAME                    Disable a hostname
+  enable-gateway                      Explicitly enable gateway deployment
+  disable-gateway                     Stop the service and disable deployment
+  set-port PORT                       Change the listener port
+  render                              Print the validated Caddyfile candidate
+  validate                            Validate local settings and built image
+
+Operations:
+  status                              Show desired and running state
+  quick-status                        Lightweight summary for quick health
+  preflight                           Run read-only deployment checks
+  baseline                            Save a protected infrastructure baseline
+  verify [BASELINE.state]             Compare against a saved baseline
+  build                               Build the pinned image (does not deploy)
+  deploy                              Validate and start the isolated service
+  apply                               Apply current configuration explicitly
+  start                               Alias for deploy
+  stop | restart | remove              Target only the gateway service/container
+  logs [--follow]                      View bounded gateway logs
+  test                                Test approved SNI and rejection behavior
+  rollback [SNAPSHOT]                 Restore a saved gateway-only snapshot
+  menu                                Interactive gateway menu
+
+Mutating operations require confirmation on a TTY, or --yes when noninteractive.
+Test hostnames additionally require --allow-test when enabling.
+EOF
+}
+
+trim() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+ipv4_valid() {
+  local address="$1" octet
+  local -a octets=()
+  [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS='.' read -r -a octets <<< "$address"
+  ((${#octets[@]} == 4)) || return 1
+  for octet in "${octets[@]}"; do
+    [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+    ((10#$octet <= 255)) || return 1
+  done
+}
+
+port_valid() {
+  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  ((10#$1 >= 1 && 10#$1 <= 65535))
+}
+
+hostname_valid() {
+  [[ ${#1} -le 253 && "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]
+}
+
+load_catalog() {
+  local line kind hostname extra line_number=0
+  declare -gA CATALOG=()
+  declare -gA CATALOG_KIND=()
+  [[ -f "$CATALOG_FILE" ]] || die "Application catalog is missing: $CATALOG_FILE"
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    ((line_number += 1))
+    line="$(trim "$line")"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    read -r kind hostname extra <<< "$line"
+    [[ -z "${extra:-}" && ( "$kind" == "production" || "$kind" == "test" ) ]] \
+      || die "Malformed application catalog entry at line $line_number"
+    hostname_valid "$hostname" || die "Invalid catalog hostname at line $line_number"
+    [[ -z "${CATALOG[$hostname]+present}" ]] || die "Duplicate catalog hostname: $hostname"
+    CATALOG[$hostname]=1
+    CATALOG_KIND[$hostname]="$kind"
+  done < "$CATALOG_FILE"
+
+  ((${#CATALOG[@]} > 0)) || die "Application catalog contains no hostnames"
+}
+
+load_config() {
+  local line key value line_number=0
+  declare -gA CFG=()
+  [[ -f "$CONFIG_FILE" ]] || die "Gateway is not configured; run: app-gateway init --site LOU|LOM"
+  load_catalog
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    ((line_number += 1))
+    line="$(trim "$line")"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == *=* ]] || die "Invalid gateway configuration line $line_number"
+    key="$(trim "${line%%=*}")"
+    value="$(trim "${line#*=}")"
+    case "$key" in
+      APP_GATEWAY_ENABLED|APP_GATEWAY_SITE_CODE|APP_GATEWAY_LISTEN_IP|APP_GATEWAY_LISTEN_PORT|APP_GATEWAY_UPSTREAM_IP|APP_GATEWAY_UPSTREAM_PORT|APP_GATEWAY_ENABLED_HOSTNAMES|APP_GATEWAY_LOG_LEVEL|APP_GATEWAY_CPU_LIMIT|APP_GATEWAY_MEMORY_LIMIT|APP_GATEWAY_PIDS_LIMIT) ;;
+      *) die "Unsupported configuration key at line $line_number: $key" ;;
+    esac
+    [[ "$value" =~ ^[A-Za-z0-9._,:/-]*$ ]] || die "Unsupported value syntax at line $line_number"
+    [[ -z "${CFG[$key]+present}" ]] || die "Duplicate configuration key: $key"
+    CFG[$key]="$value"
+  done < "$CONFIG_FILE"
+
+  local required
+  for required in APP_GATEWAY_ENABLED APP_GATEWAY_SITE_CODE APP_GATEWAY_LISTEN_IP APP_GATEWAY_LISTEN_PORT \
+    APP_GATEWAY_UPSTREAM_IP APP_GATEWAY_UPSTREAM_PORT APP_GATEWAY_ENABLED_HOSTNAMES APP_GATEWAY_LOG_LEVEL \
+    APP_GATEWAY_CPU_LIMIT APP_GATEWAY_MEMORY_LIMIT APP_GATEWAY_PIDS_LIMIT; do
+    [[ -n "${CFG[$required]+present}" ]] || die "Required configuration key is missing: $required"
+  done
+}
+
+validate_config() {
+  load_config
+  validate_config_values
+}
+
+validate_config_values() {
+  local hostname
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" || "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]] \
+    || die "APP_GATEWAY_ENABLED must be true or false"
+  [[ "${CFG[APP_GATEWAY_SITE_CODE]}" =~ ^[A-Z][A-Z0-9_-]{1,15}$ ]] \
+    || die "APP_GATEWAY_SITE_CODE must be an uppercase site code"
+  ipv4_valid "${CFG[APP_GATEWAY_LISTEN_IP]}" || die "Invalid listener IPv4 address"
+  port_valid "${CFG[APP_GATEWAY_LISTEN_PORT]}" || die "Invalid listener port"
+  [[ "${CFG[APP_GATEWAY_UPSTREAM_IP]}" == "$UPSTREAM_IP" ]] \
+    || die "Upstream is fixed to the approved NetBird ingress $UPSTREAM_IP"
+  [[ "${CFG[APP_GATEWAY_UPSTREAM_PORT]}" == "443" ]] \
+    || die "Upstream port is fixed to TCP/443"
+  [[ "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" != \
+    "${CFG[APP_GATEWAY_UPSTREAM_IP]}:${CFG[APP_GATEWAY_UPSTREAM_PORT]}" ]] \
+    || die "Listener and upstream endpoints must differ"
+  case "${CFG[APP_GATEWAY_LOG_LEVEL]}" in DEBUG|INFO|WARN|ERROR) ;; *) die "Unsupported log level" ;; esac
+  [[ "${CFG[APP_GATEWAY_CPU_LIMIT]}" =~ ^[0-9]+([.][0-9]+)?$ \
+    && "${CFG[APP_GATEWAY_CPU_LIMIT]}" =~ [1-9] ]] || die "CPU limit must be greater than zero"
+  [[ "${CFG[APP_GATEWAY_MEMORY_LIMIT]}" =~ ^[0-9]+[KMG]$ \
+    && "${CFG[APP_GATEWAY_MEMORY_LIMIT]%?}" =~ [1-9] ]] || die "Memory limit must be greater than zero"
+  [[ "${CFG[APP_GATEWAY_PIDS_LIMIT]}" =~ ^[0-9]+$ ]] \
+    && ((10#${CFG[APP_GATEWAY_PIDS_LIMIT]} >= 16 && 10#${CFG[APP_GATEWAY_PIDS_LIMIT]} <= 4096)) \
+    || die "PID limit must be between 16 and 4096"
+
+  if [[ -z "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]]; then
+    [[ "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]] || die "Enable at least one approved hostname before enabling the gateway"
+    return
+  fi
+
+  local -a hostnames=()
+  IFS=',' read -r -a hostnames <<< "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
+  declare -A seen=()
+  for hostname in "${hostnames[@]}"; do
+    hostname_valid "$hostname" || die "Invalid enabled hostname: $hostname"
+    [[ "$hostname" != *"*"* ]] || die "Wildcard hostnames are not allowed"
+    [[ -n "${CATALOG[$hostname]+present}" ]] || die "Hostname is not in the approved catalog: $hostname"
+    [[ -z "${seen[$hostname]+present}" ]] || die "Duplicate enabled hostname: $hostname"
+    seen[$hostname]=1
+  done
+}
+
+config_template() {
+  local site="$1" listener_ip="$2"
+  cat <<EOF
+APP_GATEWAY_ENABLED=false
+APP_GATEWAY_SITE_CODE=$site
+APP_GATEWAY_LISTEN_IP=$listener_ip
+APP_GATEWAY_LISTEN_PORT=443
+APP_GATEWAY_UPSTREAM_IP=$UPSTREAM_IP
+APP_GATEWAY_UPSTREAM_PORT=443
+APP_GATEWAY_ENABLED_HOSTNAMES=
+APP_GATEWAY_LOG_LEVEL=INFO
+APP_GATEWAY_CPU_LIMIT=1.0
+APP_GATEWAY_MEMORY_LIMIT=256M
+APP_GATEWAY_PIDS_LIMIT=128
+EOF
+}
+
+cmd_init() {
+  local site=""
+  while (($#)); do
+    case "$1" in
+      --site) (($# >= 2)) || die "--site requires LOU or LOM"; site="$2"; shift 2 ;;
+      *) die "Unknown init option: $1" ;;
+    esac
+  done
+  [[ ! -e "$CONFIG_FILE" ]] || die "Configuration already exists; it was not changed: $CONFIG_FILE"
+  local listener_ip
+  case "$site" in
+    LOU) listener_ip="10.130.10.101" ;;
+    LOM) listener_ip="192.9.200.249" ;;
+    *) die "Specify a supported site with --site LOU or --site LOM" ;;
+  esac
+  mkdir -p "$APP_GATEWAY_DIR"
+  local temporary
+  temporary="$(mktemp "$APP_GATEWAY_DIR/.gateway.env.XXXXXX")"
+  config_template "$site" "$listener_ip" > "$temporary"
+  chmod 600 "$temporary"
+  if ! ln "$temporary" "$CONFIG_FILE"; then
+    rm -f "$temporary"
+    die "Could not create configuration without replacing an existing file"
+  fi
+  rm -f "$temporary"
+  say "Created disabled gateway configuration for $site at $CONFIG_FILE"
+  say "No image was built and no service was started."
+}
+
+list_catalog() {
+  load_catalog
+  printf '%-11s %s\n' "CLASS" "HOSTNAME"
+  local hostname
+  for hostname in "${!CATALOG[@]}"; do
+    printf '%-11s %s\n' "${CATALOG_KIND[$hostname]}" "$hostname"
+  done | sort -k1,1 -k2,2
+}
+
+list_enabled() {
+  validate_config
+  printf '%s\n' "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" | tr ',' '\n' | sed '/^$/d'
+}
+
+has_flag() {
+  local flag="$1" arg
+  shift
+  for arg in "$@"; do [[ "$arg" == "$flag" ]] && return 0; done
+  return 1
+}
+
+confirm_action() {
+  local prompt="$1"
+  shift
+  local accepted=false option
+  for option in "$@"; do
+    [[ "$option" == "--yes" ]] || die "Unknown option: $option"
+    accepted=true
+  done
+  [[ "$accepted" == "true" ]] && return 0
+  [[ -t 0 ]] || die "Noninteractive use requires --yes: $prompt"
+  local answer
+  read -r -p "$prompt [y/N] " answer
+  [[ "$answer" == "y" || "$answer" == "Y" ]] || die "Cancelled"
+}
+
+backup_config() {
+  local stamp backup
+  stamp="$(date '+%Y%m%d-%H%M%S')"
+  umask 077
+  mkdir -m 700 -p "$BACKUP_DIR"
+  backup="$BACKUP_DIR/gateway.env.$stamp.$$"
+  cp -p "$CONFIG_FILE" "$backup"
+  chmod 600 "$backup"
+  say "Saved configuration backup: $backup"
+}
+
+write_config() {
+  local temporary key
+  temporary="$(mktemp "$APP_GATEWAY_DIR/.gateway.env.XXXXXX")"
+  for key in APP_GATEWAY_ENABLED APP_GATEWAY_SITE_CODE APP_GATEWAY_LISTEN_IP APP_GATEWAY_LISTEN_PORT \
+    APP_GATEWAY_UPSTREAM_IP APP_GATEWAY_UPSTREAM_PORT APP_GATEWAY_ENABLED_HOSTNAMES APP_GATEWAY_LOG_LEVEL \
+    APP_GATEWAY_CPU_LIMIT APP_GATEWAY_MEMORY_LIMIT APP_GATEWAY_PIDS_LIMIT; do
+    printf '%s=%s\n' "$key" "${CFG[$key]}" >> "$temporary"
+  done
+  chmod 600 "$temporary"
+  mv "$temporary" "$CONFIG_FILE"
+}
+
+update_config_value() {
+  local key="$1" value="$2"
+  CFG[$key]="$value"
+  validate_config_values
+  backup_config
+  write_config
+}
+
+cmd_enable_hostname() {
+  local hostname="${1:-}"
+  shift || true
+  [[ -n "$hostname" ]] || die "Specify an approved hostname"
+  local allow_test=false
+  local accepted=false
+  while (($#)); do
+    case "$1" in
+      --allow-test) allow_test=true ;;
+      --yes) accepted=true ;;
+      *) die "Unknown enable option: $1" ;;
+    esac
+    shift
+  done
+  validate_config
+  [[ -n "${CATALOG[$hostname]+present}" ]] || die "Hostname is not in the approved catalog: $hostname"
+  if [[ "${CATALOG_KIND[$hostname]}" == "test" && "$allow_test" != "true" ]]; then
+    die "Test hostname requires explicit --allow-test: $hostname"
+  fi
+  local current="${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
+  if [[ ",$current," == *",$hostname,"* ]]; then
+    say "Hostname is already enabled: $hostname"
+    return
+  fi
+  if [[ "$accepted" == "true" ]]; then
+    confirm_action "Enable $hostname?" --yes
+  else
+    confirm_action "Enable $hostname?"
+  fi
+  [[ -z "$current" ]] && current="$hostname" || current="$current,$hostname"
+  update_config_value APP_GATEWAY_ENABLED_HOSTNAMES "$current"
+  say "Enabled $hostname in desired configuration; apply explicitly to change the running gateway."
+}
+
+cmd_disable_hostname() {
+  local hostname="${1:-}"
+  shift || true
+  [[ -n "$hostname" ]] || die "Specify an enabled hostname"
+  validate_config
+  [[ -n "${CATALOG[$hostname]+present}" ]] || die "Hostname is not in the approved catalog: $hostname"
+  local current="${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" updated="" item
+  local -a hostnames=()
+  IFS=',' read -r -a hostnames <<< "$current"
+  local found=false
+  for item in "${hostnames[@]}"; do
+    [[ "$item" == "$hostname" ]] && { found=true; continue; }
+    [[ -z "$updated" ]] && updated="$item" || updated="$updated,$item"
+  done
+  [[ "$found" == "true" ]] || { say "Hostname is not enabled: $hostname"; return; }
+  confirm_action "Disable $hostname in desired configuration?" "$@"
+  update_config_value APP_GATEWAY_ENABLED_HOSTNAMES "$updated"
+  say "Disabled $hostname in desired configuration; apply explicitly to change the running gateway."
+}
+
+cmd_gateway_enable() {
+  local -a args=("$@")
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]] || { say "Gateway is already enabled in desired configuration."; return; }
+  confirm_action "Enable gateway deployment for ${CFG[APP_GATEWAY_SITE_CODE]}?" "${args[@]}"
+  update_config_value APP_GATEWAY_ENABLED true
+  say "Gateway enabled in desired configuration; it has not been started."
+}
+
+cmd_gateway_disable() {
+  local -a args=("$@")
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || { say "Gateway is already disabled in desired configuration."; return; }
+  CFG[APP_GATEWAY_ENABLED]=false
+  validate_config_values
+  CFG[APP_GATEWAY_ENABLED]=true
+  confirm_action "Disable and stop the Internal Apps Gateway?" "${args[@]}"
+  if command_exists docker; then
+    prepare_docker
+    if container_running; then run_compose stop "$SERVICE_NAME"; fi
+  fi
+  update_config_value APP_GATEWAY_ENABLED false
+  say "Gateway disabled in desired configuration and stopped if it was running."
+}
+
+cmd_set_port() {
+  local port="${1:-}"
+  shift || true
+  port_valid "$port" || die "Specify a TCP port from 1 through 65535"
+  validate_config
+  confirm_action "Set gateway listener port to $port?" "$@"
+  update_config_value APP_GATEWAY_LISTEN_PORT "$port"
+  say "Desired listener port updated; apply explicitly to change the running gateway."
+}
+
+render_caddyfile() {
+  local hostname
+  local -a hostnames=()
+  IFS=',' read -r -a hostnames <<< "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
+  printf '{\n  admin off\n  log {\n    output stdout\n    format json\n    level %s\n  }\n  layer4 {\n    tcp/%s:%s {\n      @approved tls sni' \
+    "${CFG[APP_GATEWAY_LOG_LEVEL]}" "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}"
+  for hostname in "${hostnames[@]}"; do printf ' %s' "$hostname"; done
+  printf '\n      route @approved {\n        proxy tcp/%s:%s\n      }\n      route {\n        close\n      }\n    }\n  }\n}\n' \
+    "${CFG[APP_GATEWAY_UPSTREAM_IP]}" "${CFG[APP_GATEWAY_UPSTREAM_PORT]}"
+}
+
+new_candidate() {
+  validate_config
+  [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "Enable at least one hostname before rendering a deployable configuration"
+  local candidate
+  candidate="$(mktemp /tmp/app-gateway.Caddyfile.XXXXXX)"
+  chmod 644 "$candidate"
+  render_caddyfile > "$candidate"
+  printf '%s' "$candidate"
+}
+
+try_prepare_docker() {
+  local context
+  command_exists docker || return 1
+  if docker info >/dev/null 2>&1; then
+    DOCKER_CMD=(docker)
+  elif command_exists sudo; then
+    DOCKER_CMD=(sudo docker)
+    "${DOCKER_CMD[@]}" info >/dev/null 2>&1 || return 1
+  else
+    return 1
+  fi
+  context="$("${DOCKER_CMD[@]}" context show 2>/dev/null)" || return 1
+  DOCKER_ENDPOINT="$("${DOCKER_CMD[@]}" context inspect "$context" --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" \
+    || return 1
+  [[ -z "${DOCKER_HOST:-}" || "${DOCKER_HOST}" == unix://* ]] || return 1
+  [[ -z "${DOCKER_CONTEXT:-}" || "$context" == "$DOCKER_CONTEXT" ]] || return 1
+  if [[ -n "${DOCKER_HOST:-}" ]]; then DOCKER_ENDPOINT="$DOCKER_HOST"; fi
+  [[ "$DOCKER_ENDPOINT" == unix://* ]] || return 1
+  return 0
+}
+
+prepare_docker() {
+  command_exists docker || die "Docker CLI is not installed"
+  try_prepare_docker || die "Docker daemon is unavailable or sudo access was denied"
+  "${DOCKER_CMD[@]}" compose version >/dev/null 2>&1 || die "Docker Compose plugin is required"
+}
+
+run_compose() {
+  env \
+    -u APP_GATEWAY_ENABLED -u APP_GATEWAY_SITE_CODE -u APP_GATEWAY_LISTEN_IP \
+    -u APP_GATEWAY_LISTEN_PORT -u APP_GATEWAY_UPSTREAM_IP -u APP_GATEWAY_UPSTREAM_PORT \
+    -u APP_GATEWAY_ENABLED_HOSTNAMES -u APP_GATEWAY_LOG_LEVEL -u APP_GATEWAY_CPU_LIMIT \
+    -u APP_GATEWAY_MEMORY_LIMIT -u APP_GATEWAY_PIDS_LIMIT \
+    -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES -u COMPOSE_ENV_FILES \
+    "${DOCKER_CMD[@]}" compose \
+    --project-name "$PROJECT_NAME" \
+    --project-directory "$REPO_ROOT" \
+    --env-file "$CONFIG_FILE" \
+    --file "$COMPOSE_FILE" "$@"
+}
+
+image_exists() {
+  "${DOCKER_CMD[@]}" image inspect "$IMAGE_NAME" >/dev/null 2>&1
+}
+
+run_caddy_validation() {
+  local candidate="$1" modules adapted expected_names
+  image_exists || { say "SKIP: Caddy runtime validation; build $IMAGE_NAME first."; return 0; }
+  command_exists jq || die "jq is required to audit Caddy's adapted JSON configuration"
+  expected_names="$(printf '%s\n' "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]//,/$'\n'}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  modules="$("${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --security-opt no-new-privileges --volume "$candidate:/etc/caddy/Caddyfile:ro" \
+    "$IMAGE_NAME" list-modules)" || die "Custom Caddy module listing failed"
+  grep -Fxq 'layer4.handlers.proxy' <<< "$modules" || die "Built image lacks the Layer 4 proxy handler"
+  grep -Fxq 'layer4.handlers.close' <<< "$modules" || die "Built image lacks the Layer 4 close handler"
+  grep -Fxq 'layer4.matchers.tls.handshake_match.sni' <<< "$modules" || die "Built image lacks the SNI matcher"
+  adapted="$("${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --security-opt no-new-privileges --volume "$candidate:/etc/caddy/Caddyfile:ro" \
+    "$IMAGE_NAME" adapt --config /etc/caddy/Caddyfile --adapter caddyfile --pretty)" \
+    || die "Caddy could not adapt the generated configuration"
+  jq -e \
+    --arg listen "tcp/${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
+    --arg upstream "tcp/${CFG[APP_GATEWAY_UPSTREAM_IP]}:${CFG[APP_GATEWAY_UPSTREAM_PORT]}" \
+    --argjson names "$expected_names" '
+      (.admin.disabled == true) and
+      (.apps | has("http") | not) and
+      (.apps.layer4.servers | length == 1) and
+      ([.apps.layer4.servers[] | .listen[]] == [$listen]) and
+      ([.apps.layer4.servers[] | .routes[] | .match[]? | .tls.sni[]?] | sort == ($names | sort)) and
+      ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "proxy") | .upstreams[]?.dial[]?] == [$upstream]) and
+      ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "close")] | length == 1) and
+      ([.apps.layer4.servers[] | .routes[] | .handle[]? | .handler] | unique == ["close", "proxy"])
+    ' <<< "$adapted" >/dev/null || die "Adapted Caddy configuration failed the listener/SNI/upstream/close audit"
+  "${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --security-opt no-new-privileges --volume "$candidate:/etc/caddy/Caddyfile:ro" \
+    "$IMAGE_NAME" validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+    || die "Caddy configuration validation failed"
+  say "PASS: Caddy module, adapted configuration, fixed upstream, and fail-closed route validated."
+}
+
+cmd_render() {
+  validate_config
+  [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "No application hostnames are enabled"
+  render_caddyfile
+}
+
+cmd_validate() {
+  validate_config
+  say "PASS: gateway environment, listener, upstream, limits, and hostname allowlist are valid."
+  if [[ -z "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]]; then
+    say "SKIP: Caddy rendering and runtime validation; no hostnames are enabled."
+    return 0
+  fi
+  local candidate
+  candidate="$(new_candidate)"
+  TEMP_CANDIDATE="$candidate"
+  if ! try_prepare_docker; then
+    say "SKIP: Caddy runtime validation; Docker daemon is unavailable."
+    rm -f "$candidate"
+    TEMP_CANDIDATE=""
+    return 0
+  fi
+  run_caddy_validation "$candidate"
+  rm -f "$candidate"
+  TEMP_CANDIDATE=""
+}
+
+container_running() {
+  [[ "$("${DOCKER_CMD[@]}" inspect --format '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)" == "true" ]]
+}
+
+gateway_port_available() {
+  local listeners line state recv send local_address peer rest gateway_is_running=false
+  command_exists ss || return 2
+  listeners="$(ss -H -lnt "sport = :${CFG[APP_GATEWAY_LISTEN_PORT]}" 2>/dev/null)" || return 2
+  [[ -z "$listeners" ]] && return 0
+  container_running && gateway_is_running=true
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    read -r state recv send local_address peer rest <<< "$line"
+    case "$local_address" in
+      "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}")
+        [[ "$gateway_is_running" == "true" ]] || return 1
+        ;;
+      "0.0.0.0:${CFG[APP_GATEWAY_LISTEN_PORT]}"|"*:${CFG[APP_GATEWAY_LISTEN_PORT]}"|\
+        "[::]:${CFG[APP_GATEWAY_LISTEN_PORT]}"|":::${CFG[APP_GATEWAY_LISTEN_PORT]}")
+        return 1
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done <<< "$listeners"
+}
+
+tcp_probe() {
+  local host="$1" port="$2"
+  command_exists timeout || return 127
+  timeout 5 bash -c 'exec 3<>/dev/tcp/$1/$2' _ "$host" "$port" >/dev/null 2>&1
+}
+
+check_result() {
+  local status="$1" detail="$2"
+  printf '%-5s %s\n' "$status" "$detail"
+}
+
+preflight() {
+  local failures=0 warnings=0 route=""
+  validate_config || return 1
+  if ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/"; then
+    check_result PASS "Listener address is assigned to this host."
+  else
+    check_result FAIL "Listener address ${CFG[APP_GATEWAY_LISTEN_IP]} is not assigned locally."
+    ((failures += 1))
+  fi
+  if try_prepare_docker && "${DOCKER_CMD[@]}" compose version >/dev/null 2>&1; then
+    check_result PASS "Local Docker daemon and Compose plugin are available ($DOCKER_ENDPOINT)."
+    if run_compose config >/dev/null 2>&1; then
+      check_result PASS "Isolated gateway Compose configuration is valid."
+    else
+      check_result FAIL "Gateway Compose configuration failed validation."
+      ((failures += 1))
+    fi
+  else
+    check_result FAIL "Docker daemon or Compose plugin is unavailable."
+    ((failures += 1))
+  fi
+  if command_exists ss; then
+    if gateway_port_available; then
+      check_result PASS "Listener port ${CFG[APP_GATEWAY_LISTEN_PORT]} is available or belongs to the running gateway."
+    else
+      check_result FAIL "Listener port ${CFG[APP_GATEWAY_LISTEN_PORT]} is occupied or could not be inspected."
+      ((failures += 1))
+    fi
+  else
+    check_result FAIL "ss is unavailable; listener safety cannot be checked."
+    ((failures += 1))
+  fi
+  if command_exists systemctl && [[ "$(systemctl is-active netbird 2>/dev/null || true)" == "active" ]] \
+    && command_exists netbird && netbird status --detail >/dev/null 2>&1; then
+    check_result PASS "NetBird service and status command are available."
+  else
+    check_result FAIL "NetBird is not active or its read-only status check failed."
+    ((failures += 1))
+  fi
+  if command_exists ip && route="$(ip route get "$UPSTREAM_IP" 2>/dev/null)" \
+    && [[ "$route" =~ (^|[[:space:]])dev[[:space:]]+wt[[:alnum:]_.-]* ]]; then
+    check_result PASS "AWS ingress route uses NetBird: $route"
+  else
+    check_result FAIL "Route to $UPSTREAM_IP did not resolve through a NetBird wt* interface."
+    ((failures += 1))
+  fi
+  if tcp_probe "$UPSTREAM_IP" 443; then
+    check_result PASS "AWS internal ingress TCP/443 is reachable."
+  else
+    check_result FAIL "AWS internal ingress TCP/443 is unreachable."
+    ((failures += 1))
+  fi
+  if command_exists ufw; then
+    ufw status verbose 2>&1 | sed 's/^/INFO  /' || {
+      check_result WARN "UFW status could not be read."
+      ((warnings += 1))
+    }
+  else
+    check_result WARN "UFW is unavailable; host firewall state needs manual review."
+    ((warnings += 1))
+  fi
+  command_exists free && free -h | sed 's/^/INFO  /' || {
+    check_result WARN "Memory utilization is unavailable."
+    ((warnings += 1))
+  }
+  if command_exists nproc; then
+    check_result INFO "Available CPU threads: $(nproc)"
+  else
+    check_result WARN "Available CPU count is unavailable."
+    ((warnings += 1))
+  fi
+  command_exists uptime && uptime | sed 's/^/INFO  /' || {
+    check_result WARN "System load averages are unavailable."
+    ((warnings += 1))
+  }
+  command_exists df && df -h "$REPO_ROOT" | tail -n 1 | sed 's/^/INFO  /' || {
+    check_result WARN "Disk utilization is unavailable."
+    ((warnings += 1))
+  }
+  check_result "$([[ $failures -eq 0 ]] && echo PASS || echo FAIL)" \
+    "Preflight completed with $failures failure(s) and $warnings warning(s)."
+  ((failures == 0))
+}
+
+cmd_preflight() {
+  preflight
+}
+
+gateway_snapshot() {
+  local stamp snapshot snapshot_id image_id was_running=false image_tag
+  umask 077
+  mkdir -m 700 -p "$BACKUP_DIR"
+  stamp="$(date '+%Y%m%d-%H%M%S')"
+  snapshot="$(mktemp -d "$BACKUP_DIR/prechange-$stamp-XXXXXX")"
+  snapshot_id="${snapshot##*-}"
+  cp -p "$CONFIG_FILE" "$snapshot/gateway.env"
+  if [[ -f "$GENERATED_CADDYFILE" ]]; then cp -p "$GENERATED_CADDYFILE" "$snapshot/Caddyfile"; fi
+  if [[ -f "$GENERATED_DIR/active.sha256" ]]; then cp -p "$GENERATED_DIR/active.sha256" "$snapshot/active.sha256"; fi
+  if container_running; then
+    was_running=true
+    image_id="$("${DOCKER_CMD[@]}" inspect --format '{{.Image}}' "$CONTAINER_NAME")"
+  else
+    image_id="$("${DOCKER_CMD[@]}" image inspect --format '{{.Id}}' "$IMAGE_NAME" 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$was_running" > "$snapshot/was-running"
+  if [[ -n "$image_id" ]]; then
+    printf '%s\n' "$image_id" > "$snapshot/image-id"
+    image_tag="bcl-app-gateway:rollback-$stamp-$snapshot_id"
+    "${DOCKER_CMD[@]}" image tag "$image_id" "$image_tag" \
+      || die "Could not preserve the previous gateway image"
+    printf '%s\n' "$image_tag" > "$snapshot/image-tag"
+  fi
+  chmod 600 "$snapshot"/*
+  say "Saved gateway-only rollback snapshot: $snapshot"
+  SNAPSHOT_DIR="$snapshot"
+}
+
+restore_snapshot() {
+  local snapshot="$1" image_id=""
+  if [[ -f "$snapshot/gateway.env" ]]; then
+    cp "$snapshot/gateway.env" "$CONFIG_FILE.restore"
+    chmod 600 "$CONFIG_FILE.restore"
+    mv "$CONFIG_FILE.restore" "$CONFIG_FILE"
+  fi
+  mkdir -p "$GENERATED_DIR"
+  if [[ -f "$snapshot/Caddyfile" ]]; then
+    cp "$snapshot/Caddyfile" "$GENERATED_CADDYFILE.restore"
+    chmod 644 "$GENERATED_CADDYFILE.restore"
+    mv "$GENERATED_CADDYFILE.restore" "$GENERATED_CADDYFILE"
+  else
+    rm -f "$GENERATED_CADDYFILE"
+  fi
+  if [[ -f "$snapshot/active.sha256" ]]; then
+    cp "$snapshot/active.sha256" "$GENERATED_DIR/active.sha256"
+  else
+    rm -f "$GENERATED_DIR/active.sha256"
+  fi
+  if [[ -f "$snapshot/image-id" ]]; then
+    image_id="$(<"$snapshot/image-id")"
+    "${DOCKER_CMD[@]}" image tag "$image_id" "$IMAGE_NAME" || die "Could not restore the previous image tag"
+  fi
+  if [[ "$(<"$snapshot/was-running")" == "true" ]]; then
+    run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME"
+    say "Previous gateway configuration and image were restored and started."
+  else
+    run_compose stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+    say "Previous gateway configuration and image were restored; service remains stopped."
+  fi
+}
+
+check_local_listener_address() {
+  ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/" \
+    || die "Listener address ${CFG[APP_GATEWAY_LISTEN_IP]} is not assigned to this host"
+}
+
+cmd_build() {
+  local -a args=("$@")
+  confirm_action "Build the pinned Caddy image locally? This can consume significant CPU, memory, bandwidth, and disk." "${args[@]}"
+  prepare_docker
+  validate_config
+  gateway_snapshot
+  run_compose build "$SERVICE_NAME"
+  say "Image built locally. The running service was not started or restarted."
+}
+
+cmd_deploy() {
+  validate_config
+  local -a args=("$@")
+  confirm_action "Deploy the isolated gateway for ${CFG[APP_GATEWAY_SITE_CODE]}?" "${args[@]}"
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || die "Gateway is disabled; explicitly run enable-gateway first"
+  [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "No application hostnames are enabled"
+  prepare_docker
+  image_exists || die "Gateway image is not built; run app-gateway build explicitly first"
+  preflight || die "Preflight failed; no gateway deployment was attempted"
+  local candidate
+  candidate="$(new_candidate)"
+  TEMP_CANDIDATE="$candidate"
+  run_caddy_validation "$candidate"
+  check_local_listener_address
+  gateway_port_available || die "Listener port is occupied or could not be inspected; no existing service was changed"
+  gateway_snapshot
+  mkdir -p "$GENERATED_DIR"
+  mv "$candidate" "$GENERATED_CADDYFILE"
+  TEMP_CANDIDATE=""
+  chmod 644 "$GENERATED_CADDYFILE"
+  if ! run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME" || ! container_running; then
+    warn "Gateway activation failed; restoring the previous gateway-only snapshot."
+    restore_snapshot "$SNAPSHOT_DIR"
+    die "Gateway deployment failed"
+  fi
+  sha256sum "$GENERATED_CADDYFILE" | cut -d ' ' -f 1 > "$GENERATED_DIR/active.sha256"
+  chmod 600 "$GENERATED_DIR/active.sha256"
+  say "Gateway is running in Compose project $PROJECT_NAME."
+}
+
+cmd_restart() {
+  local -a args=("$@")
+  confirm_action "Restart only the Internal Apps Gateway?" "${args[@]}"
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || die "Gateway is disabled in desired configuration"
+  prepare_docker
+  run_compose restart "$SERVICE_NAME"
+}
+
+cmd_stop() {
+  local -a args=("$@")
+  confirm_action "Stop only the Internal Apps Gateway?" "${args[@]}"
+  prepare_docker
+  run_compose stop "$SERVICE_NAME"
+}
+
+cmd_remove() {
+  local -a args=("$@")
+  confirm_action "Remove only the gateway container, preserving its image and configuration?" "${args[@]}"
+  prepare_docker
+  run_compose rm --force --stop "$SERVICE_NAME"
+}
+
+cmd_status() {
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    say "Internal Apps Gateway: Not configured"
+    return
+  fi
+  validate_config
+  say "Desired state: ${CFG[APP_GATEWAY_ENABLED]} (${CFG[APP_GATEWAY_SITE_CODE]})"
+  say "Listener: ${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}"
+  say "Fixed upstream: ${CFG[APP_GATEWAY_UPSTREAM_IP]}:${CFG[APP_GATEWAY_UPSTREAM_PORT]}"
+  say "Enabled hostnames: ${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]:-(none)}"
+  if command_exists systemctl; then
+    say "NetBird service: $(systemctl is-active netbird 2>/dev/null || echo unknown)"
+  fi
+  if command_exists ip; then
+    say "Upstream route: $(ip route get "$UPSTREAM_IP" 2>/dev/null || echo unavailable)"
+  fi
+  if tcp_probe "$UPSTREAM_IP" 443; then
+    say "Upstream TCP/443: reachable"
+  else
+    say "Upstream TCP/443: unavailable"
+  fi
+  if ! command_exists docker; then
+    say "Container state: unknown (Docker CLI unavailable)"
+    return 0
+  fi
+  if ! try_prepare_docker; then
+    say "Container state: unknown (Docker daemon unavailable)"
+    return 0
+  fi
+  local status image image_id active_hash desired_hash candidate
+  status="$("${DOCKER_CMD[@]}" inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+  [[ -n "$status" ]] || status="not created"
+  say "Container state: $status"
+  if [[ "$status" == "running" && -f "$GENERATED_CADDYFILE" \
+    && -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]]; then
+    active_hash="$(cat "$GENERATED_DIR/active.sha256" 2>/dev/null || true)"
+    local generated_hash
+    generated_hash="$(sha256sum "$GENERATED_CADDYFILE" | cut -d ' ' -f 1)"
+    desired_hash=""
+    candidate="$(new_candidate)"
+    TEMP_CANDIDATE="$candidate"
+    desired_hash="$(sha256sum "$candidate" | cut -d ' ' -f 1)"
+    rm -f "$candidate"
+    TEMP_CANDIDATE=""
+    if [[ -n "$active_hash" && "$active_hash" == "$desired_hash" && "$active_hash" == "$generated_hash" ]]; then
+      say "Active configuration: matches current desired configuration"
+    else
+      say "Active configuration: pending explicit apply"
+    fi
+    image="$("${DOCKER_CMD[@]}" inspect --format '{{.Config.Image}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    say "Container image: ${image:-unknown}"
+    say "Caddy version: $("${DOCKER_CMD[@]}" exec "$CONTAINER_NAME" caddy version 2>/dev/null || echo unknown)"
+    image_id="$("${DOCKER_CMD[@]}" inspect --format '{{.Image}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    say "caddy-l4 revision: $("${DOCKER_CMD[@]}" image inspect --format '{{index .Config.Labels "com.bloomingcolor.caddy-l4.revision"}}' \
+      "$image_id" 2>/dev/null || echo unknown)"
+  elif [[ "$status" == "running" ]]; then
+    say "Active configuration: pending explicit apply"
+  elif [[ "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]]; then
+    say "Active configuration: gateway disabled in desired configuration"
+  fi
+}
+
+cmd_quick_status() {
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    say "Internal Apps Gateway: Not configured"
+    return
+  fi
+  if ! (validate_config >/dev/null 2>&1); then
+    say "Internal Apps Gateway: Configuration invalid; run app-gateway validate for details"
+    return
+  fi
+  load_config
+  if [[ "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]]; then
+    say "Internal Apps Gateway: Disabled"
+    return
+  fi
+  if ! command_exists docker; then
+    say "Internal Apps Gateway: Enabled; container state unknown (Docker unavailable)"
+    return
+  fi
+  if ! prepare_docker >/dev/null 2>&1; then
+    say "Internal Apps Gateway: Enabled; container state unknown (Docker unavailable)"
+    return
+  fi
+  local status
+  status="$("${DOCKER_CMD[@]}" inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+  say "Internal Apps Gateway: Enabled; container ${status:-not created}"
+}
+
+cmd_test() {
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || die "Gateway is disabled in desired configuration"
+  [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "No application hostnames are enabled"
+  prepare_docker
+  container_running || die "Gateway container is not running"
+  command_exists curl || die "curl is required for TLS validation"
+  command_exists openssl || die "openssl is required for negative SNI tests"
+  command_exists timeout || die "timeout is required for bounded negative tests"
+  local hostname status output
+  local -a hostnames=()
+  IFS=',' read -r -a hostnames <<< "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
+  for hostname in "${hostnames[@]}"; do
+    if status="$(curl --silent --show-error --connect-timeout 5 --max-time 20 \
+      --connect-to "$hostname:443:${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
+      --output /dev/null --write-out '%{http_code}' "https://$hostname/")"; then
+      say "PASS: TLS certificate and hostname verified for $hostname (HTTP $status)."
+    else
+      die "TLS/application probe failed for $hostname"
+    fi
+  done
+  local plaintext_output
+  plaintext_output="$(timeout 5 bash -c \
+    'exec 3<>/dev/tcp/$1/$2; printf "GET / HTTP/1.0\r\n\r\n" >&3; IFS= read -r -t 2 -u 3 line || true; printf "%s" "$line"' \
+    _ "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}" 2>/dev/null || true)"
+  [[ -z "$plaintext_output" ]] || die "Plaintext HTTP received a response from the TLS-only listener"
+  say "PASS: plaintext HTTP did not receive an application response."
+  for hostname in unauthorized.example.invalid ""; do
+    if [[ -n "$hostname" ]]; then
+      output="$(timeout 8 openssl s_client -connect "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
+        -servername "$hostname" -brief </dev/null 2>&1 || true)"
+    else
+      output="$(timeout 8 openssl s_client -connect "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
+        -noservername -brief </dev/null 2>&1 || true)"
+    fi
+    if grep -qE 'CONNECTION ESTABLISHED|Protocol version:' <<< "$output"; then
+      die "Unapproved or missing SNI received a certificate; fail-closed behavior is broken"
+    fi
+    say "PASS: ${hostname:-missing SNI} did not complete a TLS handshake."
+  done
+}
+
+collect_state() {
+  local upstream_route ids id output
+  declare -gA STATE=()
+  STATE[HOSTNAME]="$(hostname)"
+  STATE[ADDRESSES]="$(ip -o addr show scope global | sort)"
+  STATE[DEFAULT_ROUTES]="$(ip -4 route show default | sort)"
+  STATE[RULES]="$(ip -4 rule show | sort)"
+  if command_exists resolvectl; then
+    STATE[DNS]="$(resolvectl dns; resolvectl domain)"
+  else
+    STATE[DNS]="$(cat /etc/resolv.conf)"
+  fi
+  STATE[NETBIRD_ACTIVE]="$(systemctl is-active netbird 2>/dev/null || true)"
+  STATE[NETBIRD_STATUS]="$(netbird status --detail 2>&1 || true)"
+  upstream_route="$(ip route get "$UPSTREAM_IP" 2>&1 || true)"
+  STATE[UPSTREAM_ROUTE]="$upstream_route"
+  STATE[LISTENERS]="$(ss -H -lnt 2>&1 | sort)"
+  STATE[FIREWALL]="$(ufw status verbose 2>&1 || true)"
+  STATE[NETWORKS]="$("${DOCKER_CMD[@]}" network ls --no-trunc --format '{{.ID}} {{.Name}}' 2>&1 | sort)"
+  ids="$("${DOCKER_CMD[@]}" ps -aq --no-trunc 2>&1 || true)"
+  STATE[CONTAINERS]=""
+  if [[ -n "$ids" ]]; then
+    local -a container_ids=()
+    mapfile -t container_ids <<< "$ids"
+    output="$("${DOCKER_CMD[@]}" inspect --format '{{.Id}}|{{.Name}}|{{.RestartCount}}|{{.State.StartedAt}}' "${container_ids[@]}" 2>&1)"
+    STATE[CONTAINERS]="$(grep -v "|/${CONTAINER_NAME}|" <<< "$output" | sort || true)"
+  fi
+  STATE[RESOURCES]="$(free -b; df -Pk "$REPO_ROOT")"
+}
+
+encode_state() {
+  local key
+  for key in HOSTNAME ADDRESSES DEFAULT_ROUTES RULES DNS NETBIRD_ACTIVE UPSTREAM_ROUTE LISTENERS FIREWALL NETWORKS CONTAINERS RESOURCES; do
+    printf '%s=' "$key"
+    printf '%s' "${STATE[$key]}" | base64 -w 0
+    printf '\n'
+  done
+}
+
+write_baseline_log() {
+  local logfile="$1" key
+  {
+    printf 'Internal Apps Gateway infrastructure baseline\nCaptured: %s\nHost: %s\n' "$(date -Is)" "$(hostname)"
+    for key in ADDRESSES DEFAULT_ROUTES RULES DNS NETBIRD_ACTIVE NETBIRD_STATUS UPSTREAM_ROUTE LISTENERS FIREWALL NETWORKS CONTAINERS RESOURCES; do
+      printf '\n--- %s ---\n%s\n' "$key" "${STATE[$key]}"
+    done
+  } > "$logfile"
+  chmod 600 "$logfile"
+}
+
+cmd_baseline() {
+  validate_config
+  prepare_docker
+  for tool in ip ss systemctl netbird ufw free df base64; do
+    command_exists "$tool" || warn "Optional baseline utility unavailable: $tool"
+  done
+  command_exists ip && command_exists ss || die "ip and ss are required to capture a baseline"
+  mkdir -p "$DIAGNOSTICS_DIR"
+  umask 077
+  local stamp base
+  stamp="$(date '+%Y%m%d-%H%M%S')"
+  base="$DIAGNOSTICS_DIR/app-gateway-baseline-$stamp"
+  collect_state
+  write_baseline_log "$base.log"
+  encode_state > "$base.state"
+  chmod 600 "$base.state"
+  say "Baseline saved with mode 600: $base.log"
+  say "Comparison state saved with mode 600: $base.state"
+}
+
+state_value() {
+  local statefile="$1" key="$2" encoded
+  encoded="$(grep -m1 "^${key}=" "$statefile" | cut -d '=' -f 2-)" || return 1
+  printf '%s' "$encoded" | base64 -d
+}
+
+latest_baseline() {
+  local candidate
+  candidate="$(printf '%s\n' "$DIAGNOSTICS_DIR"/app-gateway-baseline-*.state | grep -v '\*' | sort -r | head -n 1)"
+  [[ -n "$candidate" && -f "$candidate" ]] || return 1
+  printf '%s' "$candidate"
+}
+
+cmd_verify() {
+  local baseline="${1:-}"
+  validate_config
+  prepare_docker
+  if [[ -z "$baseline" ]]; then baseline="$(latest_baseline)" || die "No saved baseline; run app-gateway baseline first"; fi
+  [[ -f "$baseline" ]] || die "Baseline state file not found: $baseline"
+  mkdir -p "$DIAGNOSTICS_DIR"
+  umask 077
+  local stamp logfile failed=0 key before after before_listeners after_listeners
+  stamp="$(date '+%Y%m%d-%H%M%S')"
+  logfile="$DIAGNOSTICS_DIR/app-gateway-verification-$stamp.log"
+  collect_state
+  encode_state > "$logfile.state"
+  chmod 600 "$logfile.state"
+  {
+    printf 'Internal Apps Gateway continuity verification\nCaptured: %s\nBaseline: %s\n' "$(date -Is)" "$baseline"
+    for key in HOSTNAME ADDRESSES DEFAULT_ROUTES RULES DNS NETBIRD_ACTIVE UPSTREAM_ROUTE FIREWALL NETWORKS CONTAINERS; do
+      before="$(state_value "$baseline" "$key" 2>/dev/null || true)"
+      after="${STATE[$key]}"
+      if [[ "$before" == "$after" ]]; then
+        printf 'PASS: %s unchanged\n' "$key"
+      else
+        printf 'FAIL: %s changed; review baseline and current state\n' "$key"
+        ((failed += 1))
+      fi
+    done
+    before_listeners="$(state_value "$baseline" LISTENERS 2>/dev/null || true)"
+    after_listeners="$(printf '%s\n' "${STATE[LISTENERS]}" | grep -Fv "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" || true)"
+    before_listeners="$(printf '%s\n' "$before_listeners" | grep -Fv "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" || true)"
+    if [[ "$before_listeners" == "$after_listeners" ]]; then
+      printf 'PASS: no unexpected listening sockets were introduced\n'
+    else
+      printf 'FAIL: listening sockets changed beyond the configured gateway listener\n'
+      ((failed += 1))
+    fi
+    if container_running && ss -H -lnt "sport = :${CFG[APP_GATEWAY_LISTEN_PORT]}" 2>/dev/null \
+      | grep -Fq "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}"; then
+      printf 'PASS: intended gateway listener is active\n'
+    else
+      printf 'FAIL: intended gateway listener is not active\n'
+      ((failed += 1))
+    fi
+    printf 'WARN: compare the captured NetBird peer details manually; peer identifiers are recorded but are not parsed across CLI versions.\n'
+    if [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] && command_exists curl; then
+      printf 'INFO: Run app-gateway test for verified application TLS and SNI rejection.\n'
+    fi
+    printf '\nDetailed current state is in %s.state\n' "$logfile"
+  } > "$logfile"
+  cat "$logfile"
+  chmod 600 "$logfile"
+  ((failed == 0)) || return 1
+}
+
+cmd_rollback() {
+  local snapshot="${1:-}"
+  local -a args=()
+  if [[ "$snapshot" == "--yes" ]]; then
+    snapshot=""
+    args=(--yes)
+  else
+    shift || true
+    [[ "$#" -eq 0 ]] || { [[ "$1" == "--yes" ]] && args=(--yes) || die "Unknown rollback option: $1"; }
+  fi
+  if [[ -z "$snapshot" ]]; then
+    snapshot="$(printf '%s\n' "$BACKUP_DIR"/prechange-* | grep -v '\*' | sort -r | head -n 1)"
+  fi
+  [[ -n "$snapshot" && -d "$snapshot" && "$snapshot" == "$BACKUP_DIR"/prechange-* ]] \
+    || die "No valid gateway snapshot found"
+  confirm_action "Restore gateway-only snapshot $snapshot?" "${args[@]}"
+  prepare_docker
+  restore_snapshot "$snapshot"
+}
+
+cmd_logs() {
+  prepare_docker
+  if [[ "${1:-}" == "--follow" ]]; then
+    run_compose logs --tail 200 --follow "$SERVICE_NAME"
+  else
+    [[ $# -eq 0 ]] || die "Usage: logs [--follow]"
+    run_compose logs --tail 200 "$SERVICE_NAME"
+  fi
+}
+
+menu() {
+  [[ -t 0 ]] || die "Interactive menu requires a terminal"
+  local choice site hostname
+  while true; do
+    cat <<'EOF'
+
+Internal Apps Gateway
+  1) Status
+  2) Initialize site configuration
+  3) Application catalog
+  4) List enabled applications
+  5) Enable application
+  6) Disable application
+  7) Validate configuration
+  8) Preflight
+  9) Capture infrastructure baseline
+ 10) Build pinned image
+ 11) Deploy/apply configuration
+ 12) Stop gateway
+ 13) Restart gateway
+ 14) View logs
+ 15) Test TLS/SNI behavior
+ 16) Verify infrastructure continuity
+ 17) Roll back gateway
+ 18) Remove gateway container
+  e) Enable gateway in configuration
+  d) Disable gateway in configuration
+  b) Back / q) Quit
+EOF
+    read -r -p "Select action > " choice
+    case "$choice" in
+      1) cmd_status ;;
+      2) read -r -p "Site code (LOU/LOM) > " site; cmd_init --site "$site" ;;
+      3) list_catalog ;;
+      4) list_enabled ;;
+      5)
+        read -r -p "Approved hostname > " hostname
+        read -r -p "Enable test application if this hostname is classified as test? [y/N] " choice
+        if [[ "$choice" == "y" || "$choice" == "Y" ]]; then
+          cmd_enable_hostname "$hostname" --allow-test
+        else
+          cmd_enable_hostname "$hostname"
+        fi
+        ;;
+      6) read -r -p "Hostname > " hostname; cmd_disable_hostname "$hostname" ;;
+      7) cmd_validate ;;
+      8) cmd_preflight ;;
+      9) cmd_baseline ;;
+      10) cmd_build ;;
+      11) cmd_deploy ;;
+      12) cmd_stop ;;
+      13) cmd_restart ;;
+      14) cmd_logs ;;
+      15) cmd_test ;;
+      16) cmd_verify ;;
+      17) cmd_rollback ;;
+      18) cmd_remove ;;
+      e) cmd_gateway_enable ;;
+      d) cmd_gateway_disable ;;
+      b|B) return 0 ;;
+      q|Q) exit 0 ;;
+      *) warn "Unknown selection" ;;
+    esac
+    read -r -p "Press Enter to continue..." _
+  done
+}
+
+main() {
+  local command="${1:-help}"
+  shift || true
+  case "$command" in
+    init) cmd_init "$@" ;;
+    catalog) list_catalog ;;
+    enabled) list_enabled ;;
+    enable) cmd_enable_hostname "$@" ;;
+    disable) cmd_disable_hostname "$@" ;;
+    enable-gateway) cmd_gateway_enable "$@" ;;
+    disable-gateway) cmd_gateway_disable "$@" ;;
+    set-port) cmd_set_port "$@" ;;
+    render) cmd_render ;;
+    validate) cmd_validate ;;
+    status) cmd_status ;;
+    quick-status) cmd_quick_status ;;
+    preflight) cmd_preflight ;;
+    baseline) cmd_baseline ;;
+    verify) cmd_verify "$@" ;;
+    build) cmd_build "$@" ;;
+    deploy|apply|start) cmd_deploy "$@" ;;
+    stop) cmd_stop "$@" ;;
+    restart) cmd_restart "$@" ;;
+    remove) cmd_remove "$@" ;;
+    logs) cmd_logs "$@" ;;
+    test) cmd_test ;;
+    rollback) cmd_rollback "$@" ;;
+    menu) menu ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; die "Unknown command: $command" ;;
+  esac
+}
+
+main "$@"

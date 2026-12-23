@@ -1478,6 +1478,14 @@ quick_health_check() {
   else
     warn "netbird CLI not installed"
   fi
+
+  echo
+  say "Internal Apps Gateway"
+  if [[ -f "$SCRIPT_DIR/app-gateway-ops.sh" ]]; then
+    bash "$SCRIPT_DIR/app-gateway-ops.sh" quick-status
+  else
+    say "Internal Apps Gateway: operations helper unavailable"
+  fi
 }
 
 network_interface_report_core() {
@@ -1705,7 +1713,8 @@ main_menu() {
       "7) Collect Desktop/Chrome Diagnostics" \
       "8) Network Interface Report" \
       "9) Save Network Interface Report" \
-      "10) Update Edge Repo (git fetch + pull)"
+      "10) Update Edge Repo (git fetch + pull)" \
+      "11) Internal Apps Gateway"
     ui_panel "Navigation" "bright_magenta" "q) Quit"
 
     local choice
@@ -1721,6 +1730,7 @@ main_menu() {
       8) if ! network_interface_report; then warn "Network interface report failed."; fi; pause ;;
       9) if ! network_interface_report_save; then warn "Network report save failed."; fi; pause ;;
       10) if ! edge_repo_update; then warn "Repository update failed."; fi; pause ;;
+      11) bash "$SCRIPT_DIR/app-gateway-ops.sh" menu ;;
       q|Q) echo "Exiting edge-node-ops."; exit 0 ;;
       *) warn "Invalid choice"; pause ;;
     esac  done
@@ -1752,6 +1762,9 @@ run_cli_command() {
     repo-update|repo-sync|repo-pull)
       edge_repo_update
       ;;
+    app-gateway)
+      bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"
+      ;;
     *)      fail "Unknown command: ${cmd}"
       echo "Usage:"
       echo "  bash scripts/edge-node-ops.sh                     # interactive menu"
@@ -1761,12 +1774,16 @@ run_cli_command() {
       echo "  bash scripts/edge-node-ops.sh network-report-save # save network report to diagnostics"
       echo "  bash scripts/edge-node-ops.sh diagnostics         # desktop/chrome diagnostics"
       echo "  bash scripts/edge-node-ops.sh poller-deploy --poller-group 1"
+      echo "  bash scripts/edge-node-ops.sh app-gateway status"
       echo "  bash scripts/edge-node-ops.sh repo-update         # git fetch + pull current branch"
       return 1      ;;
   esac
 }
 
-if (( $# > 0 )); then
+if [[ "${1:-}" == "app-gateway" ]]; then
+  shift
+  exec bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"
+elif (( $# > 0 )); then
   check_required_files
   run_cli_command "$@"
 else

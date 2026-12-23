@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+[[ "${1:-}" == "--yes" && $# -eq 1 ]] || {
+  printf 'Usage: bash tests/test-app-gateway-integration.sh --yes\n' >&2
+  printf 'This test starts a temporary loopback TLS upstream and isolated Docker Compose project.\n' >&2
+  exit 2
+}
+
+command -v docker >/dev/null 2>&1 || { echo "Docker is required" >&2; exit 1; }
+command -v openssl >/dev/null 2>&1 || { echo "OpenSSL is required" >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "Python 3 is required" >&2; exit 1; }
+command -v ss >/dev/null 2>&1 || { echo "ss is required" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "Docker daemon is unavailable" >&2; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo "Docker Compose plugin is required" >&2; exit 1; }
+docker_context="$(docker context show)"
+docker_endpoint="$(docker context inspect "$docker_context" --format '{{.Endpoints.docker.Host}}')"
+[[ -z "${DOCKER_HOST:-}" || "${DOCKER_HOST}" == unix://* ]] \
+  || { echo "Integration tests require a local Docker endpoint" >&2; exit 1; }
+[[ -z "${DOCKER_CONTEXT:-}" || "$docker_context" == "$DOCKER_CONTEXT" ]] \
+  || { echo "Selected Docker context is not local" >&2; exit 1; }
+[[ "${DOCKER_HOST:-$docker_endpoint}" == unix://* ]] \
+  || { echo "Integration tests require a local Docker endpoint" >&2; exit 1; }
+
+IMAGE="${APP_GATEWAY_TEST_IMAGE:-bcl-app-gateway:local}"
+[[ "$IMAGE" =~ ^[A-Za-z0-9._:/-]+$ ]] || { echo "Unsafe image reference" >&2; exit 1; }
+docker image inspect "$IMAGE" >/dev/null 2>&1 || {
+  echo "Test image is not built locally; run the explicit app-gateway build command first." >&2
+  exit 1
+}
+
+UPSTREAM_PORT=18443
+LISTEN_PORT=18444
+PROJECT="app-gateway-integration-$$"
+TEST_CONTAINER="app-gateway-integration-$$"
+WORK_DIR="$(mktemp -d)"
+chmod 700 "$WORK_DIR"
+UPSTREAM_PID=""
+COMPOSE_STARTED=false
+COMPOSE=(docker compose --project-name "$PROJECT" --project-directory "$WORK_DIR" --file "$WORK_DIR/compose.yml")
+
+cleanup() {
+  if [[ "$COMPOSE_STARTED" == "true" ]]; then
+    "${COMPOSE[@]}" stop gateway >/dev/null 2>&1 || true
+    "${COMPOSE[@]}" rm --force --stop gateway >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$UPSTREAM_PID" ]]; then
+    kill "$UPSTREAM_PID" 2>/dev/null || true
+    wait "$UPSTREAM_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+port_available() {
+  local listeners
+  listeners="$(ss -H -lnt "sport = :$1" 2>/dev/null)" || return 2
+  [[ -z "$listeners" ]]
+}
+
+port_available "$UPSTREAM_PORT" || { echo "Loopback test port $UPSTREAM_PORT is occupied" >&2; exit 1; }
+port_available "$LISTEN_PORT" || { echo "Loopback test port $LISTEN_PORT is occupied" >&2; exit 1; }
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -keyout "$WORK_DIR/test.key" -out "$WORK_DIR/test.crt" \
+  -subj '/CN=allowed.test.invalid' \
+  -addext 'subjectAltName=DNS:allowed.test.invalid' \
+  -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=digitalSignature,keyEncipherment,keyCertSign' >/dev/null 2>&1
+chmod 600 "$WORK_DIR/test.key"
+
+start_upstream() {
+  python3 - "$UPSTREAM_PORT" "$WORK_DIR/test.crt" "$WORK_DIR/test.key" <<'PY' >"$WORK_DIR/upstream.log" 2>&1 &
+import http.server
+import ssl
+import sys
+
+port, cert, key = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"gateway-integration-upstream-ok\n"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+PY
+  UPSTREAM_PID=$!
+}
+
+start_upstream
+cat > "$WORK_DIR/Caddyfile" <<EOF
+{
+  admin off
+  layer4 {
+    tcp/127.0.0.1:$LISTEN_PORT {
+      @approved tls sni allowed.test.invalid
+      route @approved {
+        proxy tcp/127.0.0.1:$UPSTREAM_PORT
+      }
+      route {
+        close
+      }
+    }
+  }
+}
+EOF
+chmod 644 "$WORK_DIR/Caddyfile"
+cat > "$WORK_DIR/compose.yml" <<EOF
+services:
+  gateway:
+    image: $IMAGE
+    container_name: $TEST_CONTAINER
+    network_mode: host
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+EOF
+
+capture_other_containers() {
+  local ids
+  ids="$(docker ps -aq --no-trunc)"
+  [[ -n "$ids" ]] || return 0
+  local -a container_ids=()
+  mapfile -t container_ids <<< "$ids"
+  docker inspect --format '{{.Id}}|{{.Name}}|{{.RestartCount}}|{{.State.StartedAt}}' "${container_ids[@]}" \
+    | grep -v "|/$TEST_CONTAINER|" | sort || true
+}
+
+containers_before="$(capture_other_containers)"
+modules="$("${COMPOSE[@]}" run --rm --no-deps gateway list-modules)"
+grep -Fxq 'layer4.handlers.proxy' <<< "$modules"
+adapted="$("${COMPOSE[@]}" run --rm --no-deps gateway adapt --config /etc/caddy/Caddyfile --adapter caddyfile --pretty)"
+jq -e \
+  --arg listen "tcp/127.0.0.1:$LISTEN_PORT" \
+  --arg upstream "tcp/127.0.0.1:$UPSTREAM_PORT" '
+    (.apps | has("http") | not) and
+    (.apps.layer4.servers | length == 1) and
+    ([.apps.layer4.servers[] | .listen[]] == [$listen]) and
+    ([.apps.layer4.servers[] | .routes[] | .match[]? | .tls.sni[]?] == ["allowed.test.invalid"]) and
+    ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "proxy") | .upstreams[]?.dial[]?] == [$upstream]) and
+    ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "close")] | length == 1)
+  ' <<< "$adapted" >/dev/null
+"${COMPOSE[@]}" run --rm --no-deps gateway validate --config /etc/caddy/Caddyfile --adapter caddyfile
+COMPOSE_STARTED=true
+"${COMPOSE[@]}" up -d --no-deps gateway
+
+probe_url="https://allowed.test.invalid:$LISTEN_PORT/"
+probe_resolve="allowed.test.invalid:$LISTEN_PORT:127.0.0.1"
+ready=false
+for _ in $(seq 1 20); do
+  if curl --silent --show-error --fail --cacert "$WORK_DIR/test.crt" \
+    --connect-timeout 1 --max-time 3 --resolve "$probe_resolve" "$probe_url" \
+    | grep -Fq 'gateway-integration-upstream-ok'; then
+    ready=true
+    break
+  fi
+  sleep 0.5
+done
+[[ "$ready" == "true" ]] || { echo "Approved SNI did not reach the TLS upstream" >&2; exit 1; }
+printf 'PASS: original upstream TLS certificate and hostname verified through the gateway.\n'
+
+for sni in unauthorized.test.invalid ""; do
+  if [[ -n "$sni" ]]; then
+    output="$(timeout 6 openssl s_client -connect "127.0.0.1:$LISTEN_PORT" -servername "$sni" -brief </dev/null 2>&1 || true)"
+  else
+    output="$(timeout 6 openssl s_client -connect "127.0.0.1:$LISTEN_PORT" -noservername -brief </dev/null 2>&1 || true)"
+  fi
+  if grep -qE 'CONNECTION ESTABLISHED|Protocol version:' <<< "$output"; then
+    echo "Unapproved or missing SNI completed a TLS handshake" >&2
+    exit 1
+  fi
+  printf 'PASS: %s was rejected before TLS termination.\n' "${sni:-missing SNI}"
+done
+
+plaintext_output="$(timeout 5 bash -c \
+  'exec 3<>/dev/tcp/$1/$2; printf "GET / HTTP/1.0\r\n\r\n" >&3; IFS= read -r -t 2 -u 3 line || true; printf "%s" "$line"' \
+  _ 127.0.0.1 "$LISTEN_PORT" 2>/dev/null || true)"
+[[ -z "$plaintext_output" ]] || { echo "Plaintext request received a response" >&2; exit 1; }
+printf 'PASS: plaintext HTTP was not forwarded as an application response.\n'
+
+kill "$UPSTREAM_PID"
+wait "$UPSTREAM_PID" 2>/dev/null || true
+UPSTREAM_PID=""
+if curl --silent --show-error --connect-timeout 2 --max-time 4 \
+  --cacert "$WORK_DIR/test.crt" --resolve "$probe_resolve" "$probe_url" >/dev/null 2>&1; then
+  echo "Gateway unexpectedly succeeded while its upstream was stopped" >&2
+  exit 1
+fi
+printf 'PASS: upstream outage failed closed without restarting the gateway.\n'
+
+start_upstream
+ready=false
+for _ in $(seq 1 20); do
+  if curl --silent --show-error --fail --cacert "$WORK_DIR/test.crt" \
+    --connect-timeout 1 --max-time 3 --resolve "$probe_resolve" "$probe_url" \
+    | grep -Fq 'gateway-integration-upstream-ok'; then
+    ready=true
+    break
+  fi
+  sleep 0.5
+done
+[[ "$ready" == "true" ]] || { echo "Gateway did not recover after upstream returned" >&2; exit 1; }
+printf 'PASS: approved SNI recovered after upstream availability returned.\n'
+
+"${COMPOSE[@]}" stop gateway >/dev/null
+"${COMPOSE[@]}" rm --force --stop gateway >/dev/null
+COMPOSE_STARTED=false
+containers_after="$(capture_other_containers)"
+[[ "$containers_before" == "$containers_after" ]] \
+  || { echo "Unrelated Docker container IDs, restart counts, or start times changed" >&2; exit 1; }
+printf 'PASS: unrelated Docker containers retained IDs, restart counts, and start times.\n'

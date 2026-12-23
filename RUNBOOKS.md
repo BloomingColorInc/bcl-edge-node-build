@@ -89,3 +89,289 @@ Fix:
 2. Redeploy edge poller with matching `--poller-group` value.
 3. Ensure Triad poller scope excludes that edge group.
 4. Confirm eventlog shows checks from the site poller only (no alternating Triad poller name).
+
+## Internal Apps Gateway
+
+### Purpose and boundaries
+
+The optional Caddy Layer 4 gateway gives an approved LAN endpoint a TCP path to selected AWS-hosted applications
+without installing NetBird on that endpoint. The firewall answers local split-horizon DNS queries; it is not an
+inline HTTPS proxy. The client connects to the edge node, which routes a separate upstream TCP connection through
+the edge node's existing NetBird agent to `100.115.206.224:443`. The original TLS stream passes through unchanged,
+and the existing AWS Caddy remains the TLS termination point.
+
+```mermaid
+flowchart LR
+  Client["Client without NetBird"] -->|"DNS query for approved FQDN"| DNS["Existing site firewall DNS"]
+  DNS -->|"Site-local edge IP answer"| Client
+  Client -->|"HTTPS over TCP/443, original SNI"| Gateway["Caddy L4 on edge LAN IP"]
+  Gateway -->|"Fixed upstream TCP/443"| HostNB["Existing host NetBird agent"]
+  HostNB -->|"Encrypted existing overlay"| AWS["AWS ingress 100.115.206.224:443"]
+  AWS -->|TLS termination and host routing| Apps["Internal applications"]
+  NBClient["Existing NetBird client"] -->|"Existing direct path; unchanged"| AWS
+  Client -.->|"Ordinary LAN/WAN traffic; unchanged"| Firewall["Site firewall"]
+```
+
+The gateway uses its own `edge-app-gateway` Compose project and `bcl-app-gateway` container. It uses host networking
+but binds only to the configured site LAN IPv4 address. It has no published Docker ports, DNS listener, HTTP server,
+or TLS certificate store. A fixed upstream prevents client-controlled destination selection. Unmatched, malformed,
+plaintext, and missing-SNI connections are routed to a close handler.
+
+An SNI allowlist is not a full authorization boundary. HTTP Host/authority values can differ from TLS SNI; HTTP/2
+connection coalescing, Encrypted ClientHello, clients with no SNI, and HTTP/3/QUIC can affect behavior. AWS ingress
+and applications must continue enforcing host routing, authentication, authorization, and production/test
+separation. AWS normally sees the gateway's NetBird source address, not the original LAN client address. Do not add
+PROXY protocol without a separately approved compatible AWS change. caddy-l4 is experimental and can introduce
+breaking changes.
+
+### Commands and configuration
+
+Run gateway commands directly to avoid the legacy `.env` synchronization path:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway status
+bash scripts/edge-node-ops.sh app-gateway catalog
+bash scripts/app-gateway-ops.sh status
+```
+
+The gateway helper does not source shell configuration or the LibreNMS `.env`. Compose receives only
+`app-gateway/gateway.env` through an explicit `--env-file`; ambient `APP_GATEWAY_*` and `COMPOSE_*` variables are
+cleared for gateway Compose operations. Site configuration lives outside `env_example.txt` and is not changed by
+bootstrap or repair. The main interactive edge-node menu retains its existing startup `.env` synchronization; use
+the direct commands when you need the gateway path alone.
+
+Initialize only after confirming the target host:
+
+```bash
+# Louisville
+bash scripts/edge-node-ops.sh app-gateway init --site LOU
+
+# Lombard (run instead of the Louisville command)
+bash scripts/edge-node-ops.sh app-gateway init --site LOM
+```
+
+Initialization creates a mode-`600` `app-gateway/gateway.env`, defaults to disabled, selects no apps, builds no
+image, and starts no container. It fails instead of replacing existing settings. Configuration edits create
+mode-`600` backups. The approved hostname inventory is in `app-gateway/applications.conf`; its six entries are
+inventory only, and applications must be enabled explicitly.
+
+Example (select only hostnames already approved for the pilot):
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway enable robin.internal-apps.aws.internal.bloomingcolor.com
+# Test application requires both an explicit test opt-in and confirmation:
+bash scripts/edge-node-ops.sh app-gateway enable robin-test.internal-apps.aws.internal.bloomingcolor.com --allow-test
+bash scripts/edge-node-ops.sh app-gateway enable-gateway
+bash scripts/edge-node-ops.sh app-gateway validate
+```
+
+In noninteractive use, add `--yes` to each mutating command; test hostname enablement also requires
+`--allow-test`. To use port `8443` during an isolated pilot:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway set-port 8443 --yes
+```
+
+The production listener defaults to TCP/443. Do not select an app or enable the gateway until approvals are
+recorded. `disable-gateway` stops the gateway container and marks desired state disabled. `stop` stops only the
+current container but leaves desired state enabled. A configuration edit does not affect the running Caddy process
+until `apply`/`deploy` is explicitly run.
+
+### Preflight, baseline, build, and pilot
+
+Do not run the general bootstrap or repair mode as part of this procedure. They can change packages, NetBird,
+Portainer, UFW, and other existing edge services.
+
+1. Confirm the node/site and approved hostname/source scope. For LOU the listener is `10.130.10.101`; for LOM it
+   is `192.9.200.249`. Confirm the configured address is assigned on the host.
+2. Read-only preflight and baseline:
+
+   ```bash
+   bash scripts/edge-node-ops.sh app-gateway validate
+   bash scripts/edge-node-ops.sh app-gateway preflight
+   bash scripts/edge-node-ops.sh app-gateway baseline
+   ip route get 100.115.206.224
+   ```
+
+   Preflight does not install tools, change routes, restart NetBird/Docker, or edit firewall rules. It requires the
+   AWS route to use the host NetBird `wt*` interface and probes TCP/443 with a five-second timeout. Stop if route
+   selection is not the expected overlay path, the listener is occupied, or required services are unhealthy.
+   Baseline files are written under `diagnostics/` with mode `600`; they include internal network and container
+   state and must not be committed or shared outside approved channels.
+3. Build the image on a development workstation or an approved build window:
+
+   ```bash
+   bash scripts/edge-node-ops.sh app-gateway build
+   bash scripts/edge-node-ops.sh app-gateway validate
+   ```
+
+   The build uses Caddy `2.11.9`, official amd64 image manifests pinned by digest, and caddy-l4 commit
+   `83261eddca6a4a20bcdb8790f6393d9e6f140abf`. It verifies the plugin modules. A build does not start or restart the
+   gateway. The current edge node has limited headroom; check CPU, memory, and disk and schedule the build. Do not
+   build automatically during unrelated CLI actions.
+4. On the edge node, explicitly enable the approved hostnames and gateway, then run `preflight` and capture baseline
+   immediately before the pilot. Only use test hostnames with explicit app-owner approval.
+5. Start with `APP_GATEWAY_LISTEN_PORT=8443` where possible. After validating the config and preflight, deploy:
+
+   ```bash
+   bash scripts/edge-node-ops.sh app-gateway deploy
+   bash scripts/edge-node-ops.sh app-gateway status
+   ```
+
+   To run from automation, use `deploy --yes`. The command does not build, uses only the isolated Compose project
+   and `--no-deps`, checks the listener before starting, validates the candidate Caddy config, and creates a
+   gateway-scoped rollback snapshot. It force-recreates only the gateway service so a new bind-mounted config is
+   loaded; active gateway sessions will be interrupted. It never uses `edge-node` Compose or `--remove-orphans`.
+6. From a test client that can reach the edge node, verify passthrough with a certificate-validating client:
+
+   ```bash
+   curl -v --connect-timeout 5 --max-time 20 \
+     --connect-to robin-test.internal-apps.aws.internal.bloomingcolor.com:443:10.130.10.101:8443 \
+     https://robin-test.internal-apps.aws.internal.bloomingcolor.com/
+   ```
+
+   Replace the host/listener for the approved pilot and site. Do not use `-k`/`--insecure`. The CLI `test` command
+   probes each enabled hostname with TLS verification and checks unauthorized/missing-SNI rejection. Confirm the
+   upstream certificate and application/authentication response, static assets, API calls, redirects, WebSockets
+   where applicable, and ordinary Internet/LAN behavior from a client without NetBird.
+7. After an approved 8443 pilot, verify that TCP/443 is available. Set port 443 and apply explicitly. Capture
+   continuity state after activation:
+
+   ```bash
+   bash scripts/edge-node-ops.sh app-gateway set-port 443 --yes
+   bash scripts/edge-node-ops.sh app-gateway deploy --yes
+   bash scripts/edge-node-ops.sh app-gateway test
+   bash scripts/edge-node-ops.sh app-gateway verify
+   ```
+
+   Review every `PASS`/`FAIL` and compare the saved NetBird peer details manually; the helper does not parse peer
+   identity across NetBird CLI versions. A nonzero verify result or unexplained infrastructure change blocks DNS
+   rollout. Verify from a true clientless endpoint, not only an administrator workstation with NetBird enabled.
+8. No local DNS or DHCP change is part of gateway deployment. Keep the approved existing URL, and only proceed with
+   firewall DNS changes after gateway and clientless tests pass and DNS/DHCP owners authorize the change.
+
+### Host firewall and NetBird prerequisites
+
+The helper never modifies the host firewall or NetBird. Review actual UFW and underlying firewall state. If UFW is
+already enabled, an example narrowly scoped inbound rule (not an instruction to apply without approval) is:
+
+```bash
+sudo ufw allow in from 10.140.10.0/24 to 10.130.10.101 port 443 proto tcp
+```
+
+For Louisville, candidate sources for review are `10.130.10.0/24` and `10.140.10.0/24`; prefer a test endpoint
+address during pilot. For Lombard, `192.9.200.0/24` is a candidate source, but same-subnet traffic may bypass the
+SonicWall, making host filtering especially important. A LAN-address bind is not itself an access-control rule.
+Do not enable UFW, change its default policy, flush rules, or add broad forwarding.
+
+The recommended separately reviewed NetBird policy is:
+
+```text
+Policy: BCL-Edge-to-AWS-Internal-Apps-HTTPS
+Source group: BCL-EDGE-APP-GATEWAYS
+Destination group: BCL-AWS-INTERNAL-APPS
+Protocol/port: TCP/443
+Initiation: Edge to AWS
+```
+
+Do not add this automatically, and do not remove or narrow existing policies that may support unrelated production
+traffic. The helper never restarts/re-enrolls NetBird or changes routes, DNS, interface addresses, firewall policy,
+or Docker daemon settings.
+
+### Split-horizon DNS rollout
+
+Keep DNS and DHCP changes separate from gateway activation. Preserve the existing public records, NetBird DNS zone,
+ACME delegation, and Triad namespace. Add only explicit approved application records; do not override the whole
+`internal.bloomingcolor.com` namespace, create wildcard records, or distribute new DHCP settings during the pilot.
+Check encrypted DNS and browser-specific resolver settings on actual clients; DHCP DNS settings alone do not prove
+the browser uses that resolver.
+
+**Louisville / FortiGate 400E**
+
+Proposed local records (TTL 300), only for apps enabled and approved for the pilot:
+
+| Record | Local answer |
+| --- | --- |
+| `operationsos.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+| `robin.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+| `ai-gateway.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+| `operationsos-test.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+| `robin-test.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+| `ai-gateway-test.internal-apps.aws.internal.bloomingcolor.com` | `10.130.10.101` |
+
+Investigate the installed FortiOS release's DNS Database and recursive/conditional behavior before creating a
+shadow zone for `internal-apps.aws.internal.bloomingcolor.com`. Ensure the local zone does not break other names in
+that namespace or public/NetBird resolution. Existing resolver interfaces are `10.130.10.1` and `10.140.10.1`.
+Query each approved resolver directly, verify ordinary public and existing internal names, then test one approved
+client before any DHCP distribution. Confirm required inter-VLAN HTTPS policy and exclude guest Wi-Fi.
+
+**Lombard / SonicWall TZ500**
+
+Candidate local answers for approved FQDNs point to `192.9.200.249`; `192.9.200.1` is the resolver candidate.
+First verify the installed TZ500 SonicOS firmware supports DNS Proxy/static DNS entries and appropriate split
+resolution. That capability is not assumed by this runbook. If unavailable, stop and obtain an approved network
+design; do not deploy an improvised DNS container. Document migration of any approved records to the planned
+FortiGate 120G.
+
+For either site, test resolver answers directly, ordinary public and existing internal resolution, HTTPS using the
+approved URL, existing NetBird-connected client behavior, and browser behavior. Only after approval should the
+owner distribute resolver settings to the intended DHCP scope. Preserve the old DHCP/DNS configuration; do not
+force site-wide lease renewal.
+
+### Fire TV and client acceptance
+
+Use the existing application URL, e.g. `https://robin.internal-apps.aws.internal.bloomingcolor.com/`, from an
+Amazon Fire TV with no NetBird client. Verify local DNS answer, certificate trust without a warning, authentication,
+dashboard content, APIs/static assets, WebSockets if used, refresh, Internet access, and recovery after client reboot,
+gateway restart, and a temporary upstream outage. Identify and approve any additional application hostnames required
+for dashboard assets. Do not automatically expose AI Gateway or test apps to signage devices.
+
+### Status, monitoring, upgrade, and rollback
+
+`quick-health` includes only a lightweight gateway config/container summary; it does not start or repair the service
+or perform TLS probes. Use `status`, `preflight`, and `test` for deeper checks. Docker logs are bounded to 3 files of
+10 MiB each. Monitor container state, listener availability, NetBird/upstream reachability, certificate validation,
+connection errors, memory/CPU, process count, and log storage using existing Portainer/LibreNMS/NinjaOne processes.
+An upstream outage is not a reason to restart NetBird or other platform services.
+
+Before build/deploy, the helper preserves gateway-only configuration, generated Caddy config, and the previous image
+when available under `app-gateway/backups/`. Review snapshot names from command output. To roll back, first restore
+any local DNS/DHCP changes if rollout has progressed, then stop or restore only the gateway:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway rollback
+# Or select a printed prechange snapshot:
+bash scripts/edge-node-ops.sh app-gateway rollback app-gateway/backups/prechange-YYYYmmdd-HHMMSS-XXXXXX
+```
+
+Noninteractive rollback requires `--yes`. A restart/replacement interrupts active gateway TLS sessions; zero downtime
+is not promised. `remove --yes` removes only the gateway container and preserves its image/configuration. Before
+DNS rollout, stopping or removing the gateway affects only new clientless app access. After DNS rollout,
+restore the prior local DNS/DHCP settings, account for caches and leases, and verify original NetBird access. Never
+use `docker compose down`, prune operations, general bootstrap, or broad network repair as gateway rollback.
+
+### Operational risk register
+
+| Risk (likelihood / impact) | Preventive controls | Detection | Recovery | Residual risk | Approval |
+| --- | --- | --- | --- | --- | --- |
+| Legacy `.env` synchronization (medium / high) | Separate config; direct dispatch bypasses sync | Compare `.env` before/after direct command | Use the direct helper path | Interactive legacy menu still syncs `.env` | Platform owner for any legacy sync change |
+| Bootstrap/repair side effects (low / high) | Gateway is not in either workflow | Review commands and runbooks | Do not run bootstrap for gateway | Operators can still invoke legacy repair independently | Platform owner |
+| Listener conflict or exposure (medium / high) | LAN-IP-only TCP bind, no published ports, preflight | `ss`, container status, source-device test | Stop only the gateway | Same-LAN clients require host firewall controls | Host firewall owner |
+| Build resource exhaustion (medium / medium) | Explicit build, CPU/memory/PID caps, bounded logs | Host resource and Docker metrics | Stop/cancel build | Go build may temporarily use substantial memory/disk | Maintenance-window owner |
+| NetBird route/service disruption (low / high) | Host NetBird is dependency only; no route/service calls | `netbird status`, route query, baseline verification | Targeted gateway rollback | AWS reachability still depends on peer/policy health | NetBird policy owner |
+| Host firewall mismatch (medium / high) | No automatic rule changes; source-specific review | UFW/firewall review and source tests | Remove only the approved gateway rule | Host rules may differ by site or VLAN | Firewall owner |
+| DNS shadow-zone or DHCP regression (medium / high) | Staged explicit records; no wildcard or broad zone takeover | Direct resolver queries and existing-name checks | Restore previous DNS/DHCP state | Resolver caches and encrypted DNS can delay/avoid overrides | DNS/DHCP owner |
+| Wrong hostname/test exposure (medium / high) | Catalog allowlist, no default apps, explicit `--allow-test` | Caddy config audit and negative SNI tests | Disable app and explicitly apply | SNI does not constrain HTTP authority or user authorization | Application owner |
+| Proxy loop/arbitrary target (low / high) | Fixed IP `100.115.206.224:443`; no client-selected upstream | Caddy adapted JSON audit and route test | Restore previous gateway snapshot | Fixed ingress remains an external dependency | Platform owner |
+| ECH/no-SNI/HTTP3 incompatibility (medium / medium) | TCP-only TLS-SNI route; explicit limitations | Real client/browser pilot | Use supported TCP/SNI client or retain direct path | Some clients may not use this TCP/SNI path | Endpoint/application owner |
+| Upstream outage (medium / medium) | No restart loop or automatic repairs | Separate TCP and HTTPS checks | Preserve service state | Clientless app access is unavailable until AWS/NetBird recovers | AWS/NetBird owner |
+| Credential or diagnostic disclosure (low / high) | `.env`/gateway state ignored; config mode 600; no secrets in container | Git status, permissions, review logs | Rotate exposed credentials if any | Existing tracked diagnostics may disclose internal topology | Security/repository owner |
+| caddy-l4 breaking change (medium / medium) | Immutable revision, pinned Caddy/base digests, tests | Image build, `caddy adapt`/`validate` | Retain previous image/config | Plugin remains experimental; compatibility must be rechecked | Dependency/platform owner |
+
+### Changes requiring separate approval
+
+Repository implementation and local tests do not authorize production deployment. Obtain approvals for: actual
+hostname selection; test-app use; client/source endpoints and networks; host firewall rules; any NetBird policy;
+FortiGate/SonicWall DNS behavior and records; DHCP distribution; production port 443; application owner validation;
+Fire TV acceptance; and production rollout. Confirm firmware/API limitations on each firewall before planning DNS
+steps. No DNS, firewall, NetBird, DHCP, AWS, or production-node changes have been performed by this implementation.
