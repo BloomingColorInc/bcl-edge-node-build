@@ -1101,6 +1101,7 @@ menu() {
   action_lines+=("$(ui_menu_item 16 "Verify infrastructure continuity")")
   action_lines+=("$(ui_menu_item 17 "Roll back gateway")")
   action_lines+=("$(ui_menu_item 18 "Remove gateway container")")
+  action_lines+=("")
   action_lines+=("$(ui_menu_item e "Enable gateway in configuration")")
   action_lines+=("$(ui_menu_item d "Disable gateway in configuration")")
   while true; do

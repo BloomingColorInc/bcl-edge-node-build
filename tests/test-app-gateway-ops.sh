@@ -120,6 +120,10 @@ if command -v script >/dev/null 2>&1; then
   prefix_ten="${row_ten%%Build pinned image*}"
   [[ "${#prefix_one}" -eq "${#prefix_ten}" ]] \
     || fail_test "single- and double-digit gateway labels should align in one column"
+  row_eighteen_line="$(grep -nF '18) Remove gateway container' <<< "$menu_output" | cut -d: -f 1)"
+  row_enable_line="$(grep -nF 'e) Enable gateway in configuration' <<< "$menu_output" | cut -d: -f 1)"
+  ((row_enable_line == row_eighteen_line + 2)) \
+    || fail_test "gateway controls should be separated from numbered actions by a blank row"
 fi
 
 printf 'PASS: app-gateway unit and CLI regression tests\n'
