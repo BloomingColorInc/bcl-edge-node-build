@@ -3,7 +3,7 @@ FROM caddy:2.11.9-builder-alpine@sha256:69a8293c8033dcb916b134efb57d0092ebc9f6aa
 ARG CADDY_VERSION=2.11.9
 ARG CADDY_L4_REVISION=83261eddca6a4a20bcdb8790f6393d9e6f140abf
 
-RUN xcaddy build \
+RUN xcaddy build "v${CADDY_VERSION}" \
       --with "github.com/mholt/caddy-l4@${CADDY_L4_REVISION}" \
     && ./caddy version | grep -F "v${CADDY_VERSION}" \
     && ./caddy list-modules | grep -Fx 'layer4.handlers.proxy' \
