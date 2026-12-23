@@ -4,6 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+source "$SCRIPT_DIR/edge-node-ui.sh"
 APP_GATEWAY_DIR="$REPO_ROOT/app-gateway"
 CONFIG_FILE="$APP_GATEWAY_DIR/gateway.env"
 CATALOG_FILE="$APP_GATEWAY_DIR/applications.conf"
@@ -1080,33 +1081,27 @@ cmd_logs() {
 
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
-  local choice site hostname
+  local choice site hostname current_year
   while true; do
-    cat <<'EOF'
-
-Internal Apps Gateway
-  1) Status
-  2) Initialize site configuration
-  3) Application catalog
-  4) List enabled applications
-  5) Enable application
-  6) Disable application
-  7) Validate configuration
-  8) Preflight
-  9) Capture infrastructure baseline
- 10) Build pinned image
- 11) Deploy/apply configuration
- 12) Stop gateway
- 13) Restart gateway
- 14) View logs
- 15) Test TLS/SNI behavior
- 16) Verify infrastructure continuity
- 17) Roll back gateway
- 18) Remove gateway container
-  e) Enable gateway in configuration
-  d) Disable gateway in configuration
-  b) Back / q) Quit
-EOF
+    ui_clear
+    current_year="$(date +%Y)"
+    ui_panel_with_corner "BloomingEdge Node Operations" \
+      "Beta Version ${current_year} - Blooming Color, Inc" "bright_magenta" \
+      "Operations Console • Internal Apps Gateway" \
+      "Manage the isolated gateway (project: ${PROJECT_NAME}; config: $([[ -f "$CONFIG_FILE" ]] && echo initialized || echo not initialized))."
+    ui_panel "Gateway Actions" "bright_magenta" \
+      " 1) Status                         10) Build pinned image" \
+      " 2) Initialize site configuration  11) Deploy/apply config" \
+      " 3) Application catalog           12) Stop gateway" \
+      " 4) List enabled applications      13) Restart gateway" \
+      " 5) Enable application             14) View logs" \
+      " 6) Disable application            15) Test TLS/SNI" \
+      " 7) Validate configuration         16) Verify continuity" \
+      " 8) Preflight                      17) Roll back gateway" \
+      " 9) Capture infrastructure baseline 18) Remove container" \
+      "e) Enable gateway                 d) Disable gateway"
+    ui_panel "Navigation" "bright_magenta" \
+      "b) Back to main menu    q) Quit"
     read -r -p "Select action > " choice
     case "$choice" in
       1) cmd_status ;;

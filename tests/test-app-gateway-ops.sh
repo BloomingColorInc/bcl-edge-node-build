@@ -9,6 +9,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway" "$TEST_ROOT/mock-bin"
 cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ops.sh" "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/scripts/edge-node-ui.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/app-gateway/applications.conf" "$TEST_ROOT/app-gateway/"
 cp "$SOURCE_ROOT/app-gateway/gateway.env.example" "$TEST_ROOT/app-gateway/"
 printf 'UNRELATED_TEST_KEY=keep-this-value\n' > "$TEST_ROOT/.env"
@@ -87,6 +88,7 @@ cp "$TEST_ROOT/config.valid" "$TEST_ROOT/app-gateway/gateway.env"
 
 mkdir -p "$TEST_ROOT/lom/scripts" "$TEST_ROOT/lom/app-gateway"
 cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/lom/scripts/"
+cp "$SOURCE_ROOT/scripts/edge-node-ui.sh" "$TEST_ROOT/lom/scripts/"
 cp "$SOURCE_ROOT/app-gateway/applications.conf" "$TEST_ROOT/lom/app-gateway/"
 bash "$TEST_ROOT/lom/scripts/app-gateway-ops.sh" init --site LOM >/dev/null
 grep -Fxq 'APP_GATEWAY_LISTEN_IP=192.9.200.249' "$TEST_ROOT/lom/app-gateway/gateway.env" \
@@ -98,5 +100,15 @@ before_env="$(sha256sum "$TEST_ROOT/.env" | cut -d ' ' -f 1)"
 bash "$TEST_ROOT/scripts/edge-node-ops.sh" app-gateway catalog >/dev/null
 after_env="$(sha256sum "$TEST_ROOT/.env" | cut -d ' ' -f 1)"
 [[ "$before_env" == "$after_env" ]] || fail_test "gateway command dispatch must not rewrite the main .env"
+
+if command -v script >/dev/null 2>&1; then
+  menu_output="$(printf 'b\n' | TERM=dumb NO_COLOR=1 script -qec \
+    "bash \"$TEST_ROOT/scripts/app-gateway-ops.sh\" menu" /dev/null)"
+  grep -q 'BloomingEdge Node Operations' <<< "$menu_output" || fail_test "gateway menu should use the shared panel header"
+  grep -q 'Gateway Actions' <<< "$menu_output" || fail_test "gateway menu should show an actions panel"
+  grep -q '  1) Status' <<< "$menu_output" || fail_test "single-digit gateway choices should have a leading space"
+  grep -q '  9) Capture' <<< "$menu_output" || fail_test "single-digit gateway choices should remain aligned"
+  grep -q 'Navigation' <<< "$menu_output" || fail_test "gateway menu should show a navigation panel"
+fi
 
 printf 'PASS: app-gateway unit and CLI regression tests\n'
