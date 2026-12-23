@@ -8,7 +8,8 @@ RUN xcaddy build "v${CADDY_VERSION}" \
     && ./caddy version | grep -F "v${CADDY_VERSION}" \
     && ./caddy list-modules | grep -Fx 'layer4.handlers.proxy' \
     && ./caddy list-modules | grep -Fx 'layer4.handlers.close' \
-    && ./caddy list-modules | grep -Fx 'layer4.matchers.tls.handshake_match.sni' \
+    && ./caddy list-modules | grep -Fx 'layer4.matchers.tls' \
+    && ./caddy list-modules | grep -Fx 'tls.handshake_match.sni' \
     && install -D -m 0755 ./caddy /out/caddy
 
 FROM caddy:2.11.9-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424

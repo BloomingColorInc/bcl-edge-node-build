@@ -473,7 +473,8 @@ run_caddy_validation() {
     "$IMAGE_NAME" list-modules)" || die "Custom Caddy module listing failed"
   grep -Fxq 'layer4.handlers.proxy' <<< "$modules" || die "Built image lacks the Layer 4 proxy handler"
   grep -Fxq 'layer4.handlers.close' <<< "$modules" || die "Built image lacks the Layer 4 close handler"
-  grep -Fxq 'layer4.matchers.tls.handshake_match.sni' <<< "$modules" || die "Built image lacks the SNI matcher"
+  grep -Fxq 'layer4.matchers.tls' <<< "$modules" || die "Built image lacks the Layer 4 TLS matcher"
+  grep -Fxq 'tls.handshake_match.sni' <<< "$modules" || die "Built image lacks the SNI matcher"
   adapted="$("${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
     --security-opt no-new-privileges --volume "$candidate:/etc/caddy/Caddyfile:ro" \
     "$IMAGE_NAME" adapt --config /etc/caddy/Caddyfile --adapter caddyfile --pretty)" \
