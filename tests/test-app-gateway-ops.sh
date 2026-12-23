@@ -109,20 +109,12 @@ if command -v script >/dev/null 2>&1; then
   grep -q '  1) Status' <<< "$menu_output" || fail_test "single-digit gateway choices should have a leading space"
   grep -q '  9) Capture' <<< "$menu_output" || fail_test "single-digit gateway choices should remain aligned"
   grep -q 'Navigation' <<< "$menu_output" || fail_test "gateway menu should show a navigation panel"
-  right_column_position=""
-  for label in \
-    '10) Build pinned image' '11) Deploy/apply config' '12) Stop gateway' \
-    '13) Restart gateway' '14) View logs' '15) Test TLS/SNI' \
-    '16) Verify continuity' '17) Roll back gateway' '18) Remove container'; do
-    row="$(grep -F "$label" <<< "$menu_output")"
-    prefix="${row%%"$label"*}"
-    if [[ -z "$right_column_position" ]]; then
-      right_column_position="${#prefix}"
-    else
-      [[ "${#prefix}" -eq "$right_column_position" ]] \
-        || fail_test "double-digit gateway choices should start in one aligned column"
-    fi
-  done
+  row_one="$(grep -F '1) Status' <<< "$menu_output")"
+  row_ten="$(grep -F '10) Build pinned image' <<< "$menu_output")"
+  prefix_one="${row_one%%Status*}"
+  prefix_ten="${row_ten%%Build pinned image*}"
+  [[ "${#prefix_one}" -eq "${#prefix_ten}" ]] \
+    || fail_test "single- and double-digit gateway labels should align in one column"
 fi
 
 printf 'PASS: app-gateway unit and CLI regression tests\n'

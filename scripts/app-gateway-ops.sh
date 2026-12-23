@@ -1083,16 +1083,26 @@ menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
   local choice site hostname current_year
   local -a action_lines=()
-  action_lines+=("$(printf '%-36s%s' ' 1) Status' '10) Build pinned image')")
-  action_lines+=("$(printf '%-36s%s' ' 2) Initialize site configuration' '11) Deploy/apply config')")
-  action_lines+=("$(printf '%-36s%s' ' 3) Application catalog' '12) Stop gateway')")
-  action_lines+=("$(printf '%-36s%s' ' 4) List enabled applications' '13) Restart gateway')")
-  action_lines+=("$(printf '%-36s%s' ' 5) Enable application' '14) View logs')")
-  action_lines+=("$(printf '%-36s%s' ' 6) Disable application' '15) Test TLS/SNI')")
-  action_lines+=("$(printf '%-36s%s' ' 7) Validate configuration' '16) Verify continuity')")
-  action_lines+=("$(printf '%-36s%s' ' 8) Preflight' '17) Roll back gateway')")
-  action_lines+=("$(printf '%-36s%s' ' 9) Capture infrastructure baseline' '18) Remove container')")
-  action_lines+=("$(printf '%-36s%s' 'e) Enable gateway' 'd) Disable gateway')")
+  action_lines+=("$(printf '%3s %s' '1)' 'Status')")
+  action_lines+=("$(printf '%3s %s' '2)' 'Initialize site configuration')")
+  action_lines+=("$(printf '%3s %s' '3)' 'Application catalog')")
+  action_lines+=("$(printf '%3s %s' '4)' 'List enabled applications')")
+  action_lines+=("$(printf '%3s %s' '5)' 'Enable application')")
+  action_lines+=("$(printf '%3s %s' '6)' 'Disable application')")
+  action_lines+=("$(printf '%3s %s' '7)' 'Validate configuration')")
+  action_lines+=("$(printf '%3s %s' '8)' 'Preflight')")
+  action_lines+=("$(printf '%3s %s' '9)' 'Capture infrastructure baseline')")
+  action_lines+=("$(printf '%3s %s' '10)' 'Build pinned image')")
+  action_lines+=("$(printf '%3s %s' '11)' 'Deploy/apply configuration')")
+  action_lines+=("$(printf '%3s %s' '12)' 'Stop gateway')")
+  action_lines+=("$(printf '%3s %s' '13)' 'Restart gateway')")
+  action_lines+=("$(printf '%3s %s' '14)' 'View logs')")
+  action_lines+=("$(printf '%3s %s' '15)' 'Test TLS/SNI behavior')")
+  action_lines+=("$(printf '%3s %s' '16)' 'Verify infrastructure continuity')")
+  action_lines+=("$(printf '%3s %s' '17)' 'Roll back gateway')")
+  action_lines+=("$(printf '%3s %s' '18)' 'Remove gateway container')")
+  action_lines+=("$(printf '%3s %s' 'e)' 'Enable gateway in configuration')")
+  action_lines+=("$(printf '%3s %s' 'd)' 'Disable gateway in configuration')")
   while true; do
     ui_clear
     current_year="$(date +%Y)"
@@ -1100,8 +1110,7 @@ menu() {
       "Beta Version ${current_year} - Blooming Color, Inc" "bright_magenta" \
       "Operations Console • Internal Apps Gateway" \
       "Manage the isolated gateway (project: ${PROJECT_NAME}; config: $([[ -f "$CONFIG_FILE" ]] && echo initialized || echo not initialized))."
-    ui_panel "Gateway Actions" "bright_magenta" \
-      "${action_lines[@]}"
+    ui_panel "Gateway Actions" "bright_magenta" "${action_lines[@]}"
     ui_panel "Navigation" "bright_magenta" \
       "b) Back to main menu    q) Quit"
     read -r -p "Select action > " choice
