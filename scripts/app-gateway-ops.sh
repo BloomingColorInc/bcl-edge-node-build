@@ -1082,6 +1082,17 @@ cmd_logs() {
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
   local choice site hostname current_year
+  local -a action_lines=()
+  action_lines+=("$(printf '%-36s%s' ' 1) Status' '10) Build pinned image')")
+  action_lines+=("$(printf '%-36s%s' ' 2) Initialize site configuration' '11) Deploy/apply config')")
+  action_lines+=("$(printf '%-36s%s' ' 3) Application catalog' '12) Stop gateway')")
+  action_lines+=("$(printf '%-36s%s' ' 4) List enabled applications' '13) Restart gateway')")
+  action_lines+=("$(printf '%-36s%s' ' 5) Enable application' '14) View logs')")
+  action_lines+=("$(printf '%-36s%s' ' 6) Disable application' '15) Test TLS/SNI')")
+  action_lines+=("$(printf '%-36s%s' ' 7) Validate configuration' '16) Verify continuity')")
+  action_lines+=("$(printf '%-36s%s' ' 8) Preflight' '17) Roll back gateway')")
+  action_lines+=("$(printf '%-36s%s' ' 9) Capture infrastructure baseline' '18) Remove container')")
+  action_lines+=("$(printf '%-36s%s' 'e) Enable gateway' 'd) Disable gateway')")
   while true; do
     ui_clear
     current_year="$(date +%Y)"
@@ -1090,16 +1101,7 @@ menu() {
       "Operations Console • Internal Apps Gateway" \
       "Manage the isolated gateway (project: ${PROJECT_NAME}; config: $([[ -f "$CONFIG_FILE" ]] && echo initialized || echo not initialized))."
     ui_panel "Gateway Actions" "bright_magenta" \
-      " 1) Status                         10) Build pinned image" \
-      " 2) Initialize site configuration  11) Deploy/apply config" \
-      " 3) Application catalog           12) Stop gateway" \
-      " 4) List enabled applications      13) Restart gateway" \
-      " 5) Enable application             14) View logs" \
-      " 6) Disable application            15) Test TLS/SNI" \
-      " 7) Validate configuration         16) Verify continuity" \
-      " 8) Preflight                      17) Roll back gateway" \
-      " 9) Capture infrastructure baseline 18) Remove container" \
-      "e) Enable gateway                 d) Disable gateway"
+      "${action_lines[@]}"
     ui_panel "Navigation" "bright_magenta" \
       "b) Back to main menu    q) Quit"
     read -r -p "Select action > " choice
