@@ -52,6 +52,7 @@ Operations:
   status                              Show desired and running state
   quick-status                        Lightweight summary for quick health
   preflight                           Run read-only deployment checks
+  allow-ports [--yes]                 Check/add TCP/443 and TCP/8443 on the listener interface
   baseline                            Save a protected infrastructure baseline
   verify [BASELINE.state]             Compare against a saved baseline
   build                               Build the pinned image (does not deploy)
@@ -649,6 +650,74 @@ preflight() {
   ((failures == 0))
 }
 
+cmd_allow_gateway_ports() {
+  local listener_ip interface addresses status added port rule option
+  local -a ufw_cmd=() interfaces=() missing_ports=()
+  local line address_family cidr
+
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" && -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] \
+    || die "Enable the gateway and at least one approved hostname before adding firewall rules"
+  command_exists ip || die "ip is required to identify the listener interface"
+  command_exists ufw || die "UFW is not installed"
+
+  for option in "$@"; do
+    [[ "$option" == "--yes" ]] || die "Unknown option: $option"
+  done
+
+  listener_ip="${CFG[APP_GATEWAY_LISTEN_IP]}"
+  addresses="$(ip -o -4 addr show)" || die "Unable to inspect local IPv4 interfaces"
+  while read -r _ interface address_family cidr _; do
+    if [[ "$address_family" == "inet" && "${cidr%%/*}" == "$listener_ip" ]]; then
+      interfaces+=("${interface%%@*}")
+    fi
+  done <<< "$addresses"
+  ((${#interfaces[@]} == 1)) || die "Could not identify one interface owning listener IP $listener_ip"
+  interface="${interfaces[0]}"
+  [[ "$interface" != "lo" && "$interface" != wt* ]] \
+    || die "Listener IP $listener_ip is not assigned to a LAN interface"
+
+  if ((EUID == 0)); then
+    ufw_cmd=(ufw)
+  else
+    command_exists sudo || die "sudo is required to manage UFW"
+    sudo -v || die "Sudo authentication failed; no firewall rules were changed"
+    ufw_cmd=(sudo ufw)
+  fi
+
+  status="$("${ufw_cmd[@]}" status verbose)" || die "Unable to read UFW status"
+  printf '%s\n' "$status"
+  grep -Fxq 'Status: active' <<< "$status" || die "UFW is not active; no firewall rules were changed"
+  added="$("${ufw_cmd[@]}" show added)" || die "Unable to inspect configured UFW rules"
+
+  for port in 443 8443; do
+    rule="ufw allow in on $interface to $listener_ip port $port proto tcp"
+    if grep -Fxq -- "$rule" <<< "$added"; then
+      say "Present: TCP/$port on $interface to $listener_ip"
+    else
+      missing_ports+=("$port")
+    fi
+  done
+
+  if ((${#missing_ports[@]} == 0)); then
+    say "Both interface-scoped gateway firewall rules are already present."
+    return 0
+  fi
+
+  confirm_action "Allow TCP/${missing_ports[*]} on $interface to $listener_ip?" "$@"
+  for port in "${missing_ports[@]}"; do
+    "${ufw_cmd[@]}" allow in on "$interface" to "$listener_ip" port "$port" proto tcp \
+      || die "Failed to add the interface-scoped TCP/$port rule"
+  done
+
+  added="$("${ufw_cmd[@]}" show added)" || die "Unable to verify updated UFW rules"
+  for port in "${missing_ports[@]}"; do
+    rule="ufw allow in on $interface to $listener_ip port $port proto tcp"
+    grep -Fxq -- "$rule" <<< "$added" || die "UFW did not record the TCP/$port rule"
+    say "Verified: TCP/$port on $interface to $listener_ip"
+  done
+}
+
 cmd_preflight() {
   preflight
 }
@@ -1102,6 +1171,7 @@ menu() {
   action_lines+=("$(ui_menu_item 16 "Verify infrastructure continuity")")
   action_lines+=("$(ui_menu_item 17 "Roll back gateway")")
   action_lines+=("$(ui_menu_item 18 "Remove gateway container")")
+  action_lines+=("$(ui_menu_item 19 "Allow gateway ports (443/8443) on LAN")")
   action_lines+=("")
   action_lines+=("$(ui_menu_item e "Enable gateway in configuration")")
   action_lines+=("$(ui_menu_item d "Disable gateway in configuration")")
@@ -1143,6 +1213,7 @@ menu() {
       16) cmd_verify ;;
       17) cmd_rollback ;;
       18) cmd_remove ;;
+      19) cmd_allow_gateway_ports ;;
       e) cmd_gateway_enable ;;
       d) cmd_gateway_disable ;;
       b|B) return 0 ;;
@@ -1165,6 +1236,7 @@ main() {
     enable-gateway) cmd_gateway_enable "$@" ;;
     disable-gateway) cmd_gateway_disable "$@" ;;
     set-port) cmd_set_port "$@" ;;
+    allow-ports) cmd_allow_gateway_ports "$@" ;;
     render) cmd_render ;;
     validate) cmd_validate ;;
     status) cmd_status ;;

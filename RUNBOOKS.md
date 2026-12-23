@@ -198,6 +198,11 @@ Portainer, UFW, and other existing edge services.
    selection is not the expected overlay path, the listener is occupied, or required services are unhealthy.
    Baseline files are written under `diagnostics/` with mode `600`; they include internal network and container
    state and must not be committed or shared outside approved channels.
+   Gateway menu item 19 (or `bash scripts/edge-node-ops.sh app-gateway allow-ports`) checks UFW and can add
+   interface-scoped TCP/443 and TCP/8443 rules for the interface owning the configured listener IP. It requires
+   sudo authorization, does not enable an inactive firewall, and does not remove or narrow existing rules.
+   Confirm the LAN interface and approved client scope before adding rules; the rules apply to any source arriving
+   on that interface unless UFW policy elsewhere restricts it.
 3. Build the image on a development workstation or an approved build window:
 
    ```bash

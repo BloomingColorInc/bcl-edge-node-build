@@ -7,6 +7,9 @@ TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
 mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway" "$TEST_ROOT/mock-bin"
+MOCK_UFW_RULES="$TEST_ROOT/mock-ufw-rules"
+MOCK_SUDO_LOG="$TEST_ROOT/mock-sudo.log"
+export MOCK_UFW_RULES MOCK_SUDO_LOG
 cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ui.sh" "$TEST_ROOT/scripts/"
@@ -20,9 +23,46 @@ exit 1
 EOF
 cat > "$TEST_ROOT/mock-bin/sudo" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "-v" ]]; then
+  printf 'authenticated\n' >> "$MOCK_SUDO_LOG"
+  exit 0
+fi
+if [[ "${1:-}" == "ufw" ]]; then
+  shift
+  exec ufw "$@"
+fi
 exit 1
 EOF
-chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo"
+cat > "$TEST_ROOT/mock-bin/ip" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "-o -4 addr show" ]] || exit 1
+printf '2: lan0 inet 10.130.10.101/24 brd 10.130.10.255 scope global lan0\n'
+EOF
+cat > "$TEST_ROOT/mock-bin/ufw" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  status)
+    [[ "${2:-}" == "verbose" ]] || exit 1
+    if [[ "${MOCK_UFW_INACTIVE:-}" == "1" ]]; then
+      printf 'Status: inactive\n'
+    else
+      printf 'Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\n'
+    fi
+    ;;
+  show)
+    [[ "${2:-}" == "added" ]] || exit 1
+    printf "Added user rules (see 'ufw status' for running firewall):\n"
+    [[ ! -f "$MOCK_UFW_RULES" ]] || cat "$MOCK_UFW_RULES"
+    ;;
+  allow)
+    [[ "${2:-}" == "in" && "${3:-}" == "on" ]] || exit 1
+    printf 'ufw %s\n' "$*" >> "$MOCK_UFW_RULES"
+    printf 'Rule added\n'
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo" "$TEST_ROOT/mock-bin/ip" "$TEST_ROOT/mock-bin/ufw"
 export PATH="$TEST_ROOT/mock-bin:/usr/bin:/bin"
 
 gateway() { bash "$TEST_ROOT/scripts/app-gateway-ops.sh" "$@"; }
@@ -65,6 +105,27 @@ gateway enable-gateway --yes
 gateway set-port 8443 --yes
 validation_output="$(gateway validate)" || fail_test "valid enabled config should validate"
 grep -q 'PASS: gateway environment' <<< "$validation_output" || fail_test "valid enabled config should validate"
+
+if gateway allow-ports >/dev/null 2>&1; then
+  fail_test "noninteractive firewall changes must require --yes"
+fi
+gateway allow-ports --yes >/dev/null || fail_test "approved interface-scoped firewall rules should be added"
+grep -Fxq 'ufw allow in on lan0 to 10.130.10.101 port 443 proto tcp' "$MOCK_UFW_RULES" \
+  || fail_test "TCP/443 should be scoped to the listener IP and interface"
+grep -Fxq 'ufw allow in on lan0 to 10.130.10.101 port 8443 proto tcp' "$MOCK_UFW_RULES" \
+  || fail_test "TCP/8443 should be scoped to the listener IP and interface"
+if ((EUID != 0)); then
+  grep -Fxq 'authenticated' "$MOCK_SUDO_LOG" || fail_test "firewall action should authenticate through sudo"
+fi
+gateway allow-ports --yes >/dev/null || fail_test "existing interface-scoped firewall rules should be accepted"
+[[ "$(grep -Fc 'ufw allow in on lan0 to 10.130.10.101 port 443 proto tcp' "$MOCK_UFW_RULES")" -eq 1 ]] \
+  || fail_test "rechecking firewall rules should not duplicate TCP/443"
+[[ "$(grep -Fc 'ufw allow in on lan0 to 10.130.10.101 port 8443 proto tcp' "$MOCK_UFW_RULES")" -eq 1 ]] \
+  || fail_test "rechecking firewall rules should not duplicate TCP/8443"
+if MOCK_UFW_INACTIVE=1 gateway allow-ports --yes >/dev/null 2>&1; then
+  fail_test "inactive UFW must not be modified"
+fi
+[[ "$(wc -l < "$MOCK_UFW_RULES")" -eq 2 ]] || fail_test "inactive UFW must leave configured rules unchanged"
 
 rendered="$(gateway render)"
 grep -Fq 'tcp/10.130.10.101:8443' <<< "$rendered" || fail_test "listener binding should be site-specific"
@@ -120,9 +181,9 @@ if command -v script >/dev/null 2>&1; then
   prefix_ten="${row_ten%%Build pinned image*}"
   [[ "${#prefix_one}" -eq "${#prefix_ten}" ]] \
     || fail_test "single- and double-digit gateway labels should align in one column"
-  row_eighteen_line="$(grep -nF '18) Remove gateway container' <<< "$menu_output" | cut -d: -f 1)"
+  row_nineteen_line="$(grep -nF '19) Allow gateway ports (443/8443) on LAN' <<< "$menu_output" | cut -d: -f 1)"
   row_enable_line="$(grep -nF 'e) Enable gateway in configuration' <<< "$menu_output" | cut -d: -f 1)"
-  ((row_enable_line == row_eighteen_line + 2)) \
+  ((row_enable_line == row_nineteen_line + 2)) \
     || fail_test "gateway controls should be separated from numbered actions by a blank row"
 fi
 
