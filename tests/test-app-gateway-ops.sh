@@ -28,6 +28,11 @@ export PATH="$TEST_ROOT/mock-bin:/usr/bin:/bin"
 gateway() { bash "$TEST_ROOT/scripts/app-gateway-ops.sh" "$@"; }
 fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+[[ "$(bash -c 'source "$1"; ui_menu_item 1 Status' _ "$TEST_ROOT/scripts/edge-node-ui.sh")" == ' 1) Status' ]] \
+  || fail_test "single-digit menu labels should be padded to the shared number width"
+[[ "$(bash -c 'source "$1"; ui_menu_item 10 Status' _ "$TEST_ROOT/scripts/edge-node-ui.sh")" == '10) Status' ]] \
+  || fail_test "double-digit menu labels should use the shared number width"
+
 catalog="$(gateway catalog)"
 [[ "$(grep -cE '^(production|test)[[:space:]]' <<< "$catalog")" -eq 6 ]] || fail_test "catalog should list six hostnames"
 [[ "$(grep -c '^test[[:space:]]' <<< "$catalog")" -eq 3 ]] || fail_test "catalog should classify three test hostnames"

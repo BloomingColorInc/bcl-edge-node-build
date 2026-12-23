@@ -54,6 +54,11 @@ ui_style() {
   fi
 }
 
+ui_menu_item() {
+  local number="$1" label="$2"
+  printf '%3s %s' "${number})" "$label"
+}
+
 ui_dimmer_color() {
   case "${1:-}" in
     bright_blue) echo "blue" ;;

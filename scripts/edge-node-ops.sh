@@ -600,12 +600,12 @@ librenms_stack_menu() {
       "Manage LibreNMS stack lifecycle and logs."
     show_node_snapshot_lines
     ui_panel "Actions" "bright_magenta" \
-      "1) Status" \
-      "2) Start Stack (up -d)" \
-      "3) Stop Stack (down)" \
-      "4) Restart Stack" \
-      "5) Pull Latest Images" \
-      "6) View Logs"
+      "$(ui_menu_item 1 "Status")" \
+      "$(ui_menu_item 2 "Start Stack (up -d)")" \
+      "$(ui_menu_item 3 "Stop Stack (down)")" \
+      "$(ui_menu_item 4 "Restart Stack")" \
+      "$(ui_menu_item 5 "Pull Latest Images")" \
+      "$(ui_menu_item 6 "View Logs")"
     ui_nav_panel_full
 
     local choice
@@ -760,12 +760,12 @@ portainer_stack_menu() {
       "Manage Portainer lifecycle and access."
     show_node_snapshot_lines
     ui_panel "Actions" "bright_magenta" \
-      "1) Status" \
-      "2) Start Container" \
-      "3) Stop Container" \
-      "4) Restart Container" \
-      "5) View Logs" \
-      "6) UI Information"
+      "$(ui_menu_item 1 "Status")" \
+      "$(ui_menu_item 2 "Start Container")" \
+      "$(ui_menu_item 3 "Stop Container")" \
+      "$(ui_menu_item 4 "Restart Container")" \
+      "$(ui_menu_item 5 "View Logs")" \
+      "$(ui_menu_item 6 "UI Information")"
     ui_nav_panel_full
 
     local choice
@@ -865,10 +865,10 @@ netbird_menu() {
       "Manage peer enrollment and runtime service state."
     show_node_snapshot_lines
     ui_panel "Actions" "bright_magenta" \
-      "1) Status and Service Details" \
-      "2) Enroll/Re-Enroll Peer (netbird up --setup-key)" \
-      "3) Disconnect Peer (netbird down)" \
-      "4) Restart netbird Service"
+      "$(ui_menu_item 1 "Status and Service Details")" \
+      "$(ui_menu_item 2 "Enroll/Re-Enroll Peer (netbird up --setup-key)")" \
+      "$(ui_menu_item 3 "Disconnect Peer (netbird down)")" \
+      "$(ui_menu_item 4 "Restart netbird Service")"
     ui_nav_panel_full
 
     local choice
@@ -1151,10 +1151,10 @@ librenms_poller_menu() {
       "Default container: ${LIBRENMS_POLLER_CONTAINER_NAME}"
     show_node_snapshot_lines
     ui_panel "Actions" "bright_magenta" \
-      "1) Poller Container Status" \
-      "2) Deploy/Re-Deploy Poller Agent" \
-      "3) View Poller Logs" \
-      "4) Remove Poller Agent"
+      "$(ui_menu_item 1 "Poller Container Status")" \
+      "$(ui_menu_item 2 "Deploy/Re-Deploy Poller Agent")" \
+      "$(ui_menu_item 3 "View Poller Logs")" \
+      "$(ui_menu_item 4 "Remove Poller Agent")"
     ui_nav_panel_full
 
     local choice
@@ -1435,17 +1435,17 @@ main_menu() {
     print_header
     show_node_snapshot_lines
     ui_panel "Main Actions" "bright_magenta" \
-      "1) Run Bootstrap Wizard" \
-      "2) LibreNMS Poller Agent" \
-      "3) Portainer Stack Operations" \
-      "4) NetBird Operations" \
-      "5) Quick Health Check" \
-      "6) Run Bootstrap in Repair Mode" \
-      "7) Collect Desktop/Chrome Diagnostics" \
-      "8) Network Interface Report" \
-      "9) Save Network Interface Report" \
-      "10) Update Edge Repo (git fetch + pull)" \
-      "11) Internal Apps Gateway"
+      "$(ui_menu_item 1 "Run Bootstrap Wizard")" \
+      "$(ui_menu_item 2 "LibreNMS Poller Agent")" \
+      "$(ui_menu_item 3 "Portainer Stack Operations")" \
+      "$(ui_menu_item 4 "NetBird Operations")" \
+      "$(ui_menu_item 5 "Quick Health Check")" \
+      "$(ui_menu_item 6 "Run Bootstrap in Repair Mode")" \
+      "$(ui_menu_item 7 "Collect Desktop/Chrome Diagnostics")" \
+      "$(ui_menu_item 8 "Network Interface Report")" \
+      "$(ui_menu_item 9 "Save Network Interface Report")" \
+      "$(ui_menu_item 10 "Update Edge Repo (git fetch + pull)")" \
+      "$(ui_menu_item 11 "Internal Apps Gateway")"
     ui_panel "Navigation" "bright_magenta" "q) Quit"
 
     local choice
