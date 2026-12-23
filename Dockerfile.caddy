@@ -24,6 +24,8 @@ LABEL org.opencontainers.image.title="BloomingEdge Internal Apps Gateway" \
       org.opencontainers.image.licenses="Apache-2.0" \
       com.bloomingcolor.caddy-l4.revision="${CADDY_L4_REVISION}"
 
+RUN addgroup -S caddy && adduser -S -D -H -G caddy caddy
+
 COPY --from=builder /out/caddy /usr/bin/caddy
 
 USER caddy
