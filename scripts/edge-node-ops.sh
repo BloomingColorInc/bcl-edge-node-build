@@ -4,6 +4,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+if [[ "${1:-}" == "app-gateway-dashboard" ]]; then
+  shift
+  exec bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" "$@"
+elif [[ "${1:-}" == "app-gateway" ]]; then
+  shift
+  exec bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"
+fi
 REPO_ENV_FILE="${REPO_ROOT}/.env"
 REPO_ENV_EXAMPLE_FILE="${REPO_ROOT}/env_example.txt"
 COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/docker-compose.yml}"
@@ -1445,7 +1452,8 @@ main_menu() {
       "$(ui_menu_item 8 "Network Interface Report")" \
       "$(ui_menu_item 9 "Save Network Interface Report")" \
       "$(ui_menu_item 10 "Update Edge Repo (git fetch + pull)")" \
-      "$(ui_menu_item 11 "Internal Apps Gateway")"
+      "$(ui_menu_item 11 "Internal Apps Gateway")" \
+      "$(ui_menu_item 12 "Gateway Monitoring Dashboard")"
     ui_panel "Navigation" "bright_magenta" "q) Quit"
 
     local choice
@@ -1462,6 +1470,7 @@ main_menu() {
       9) if ! network_interface_report_save; then warn "Network report save failed."; fi; pause ;;
       10) if ! edge_repo_update; then warn "Repository update failed."; fi; pause ;;
       11) bash "$SCRIPT_DIR/app-gateway-ops.sh" menu ;;
+      12) bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu || warn "Dashboard menu exited with an error." ;;
       q|Q) echo "Exiting edge-node-ops."; exit 0 ;;
       *) warn "Invalid choice"; pause ;;
     esac  done
@@ -1496,6 +1505,9 @@ run_cli_command() {
     app-gateway)
       bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"
       ;;
+    app-gateway-dashboard)
+      bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" "$@"
+      ;;
     *)      fail "Unknown command: ${cmd}"
       echo "Usage:"
       echo "  bash scripts/edge-node-ops.sh                     # interactive menu"
@@ -1506,15 +1518,13 @@ run_cli_command() {
       echo "  bash scripts/edge-node-ops.sh diagnostics         # desktop/chrome diagnostics"
       echo "  bash scripts/edge-node-ops.sh poller-deploy --poller-group 1"
       echo "  bash scripts/edge-node-ops.sh app-gateway status"
+      echo "  bash scripts/edge-node-ops.sh app-gateway-dashboard status"
       echo "  bash scripts/edge-node-ops.sh repo-update         # git fetch + pull current branch"
       return 1      ;;
   esac
 }
 
-if [[ "${1:-}" == "app-gateway" ]]; then
-  shift
-  exec bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"
-elif (( $# > 0 )); then
+if (( $# > 0 )); then
   check_required_files
   run_cli_command "$@"
 else

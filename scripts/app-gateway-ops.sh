@@ -1304,6 +1304,7 @@ menu() {
   action_lines+=("$(ui_menu_item 17 "Roll back gateway")")
   action_lines+=("$(ui_menu_item 18 "Remove gateway container")")
   action_lines+=("$(ui_menu_item 19 "Allow gateway ports (443/8443) on LAN")")
+  action_lines+=("$(ui_menu_item 20 "Gateway monitoring dashboard")")
   action_lines+=("")
   action_lines+=("$(ui_menu_item e "Enable gateway in configuration")")
   action_lines+=("$(ui_menu_item d "Disable gateway in configuration")")
@@ -1346,6 +1347,7 @@ menu() {
       17) cmd_rollback ;;
       18) cmd_remove ;;
       19) cmd_allow_gateway_ports ;;
+      20) bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu || warn "Dashboard menu exited with an error." ;;
       e) cmd_gateway_enable ;;
       d) cmd_gateway_disable ;;
       b|B) return 0 ;;

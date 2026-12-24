@@ -476,8 +476,8 @@ If omitted, the default poller group is `1`.
 
 The optional gateway provides LAN clients without NetBird access to specifically enabled Blooming Color internal
 applications. Caddy Layer 4 inspects TLS ClientHello SNI and forwards the unchanged TLS stream to the fixed AWS
-NetBird ingress `100.115.206.224:443`; TLS is still terminated by the existing AWS Caddy instance. The edge node
-does not store certificates or application credentials.
+NetBird ingress `100.115.206.224:443`; TLS is still terminated by the existing AWS Caddy instance. The gateway
+does not store application certificates or application credentials.
 
 The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
 deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
@@ -584,6 +584,16 @@ bash tests/test-app-gateway-integration.sh --yes
 No firewall, DNS, DHCP, or NetBird policy is changed automatically. Local DNS overrides, host firewall source
 restrictions, and DHCP resolver distribution are separate, explicitly approved rollout stages. Do not run the
 general bootstrap or repair mode as part of gateway deployment.
+
+#### Optional gateway monitoring dashboard
+
+A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
+traffic history. Interface traffic includes other workloads; listener status does not prove process identity or
+application health. The dashboard has its own local password and certificate and does not change or restart the
+gateway. Open **Gateway Monitoring Dashboard** in the main menu (item 12), or the gateway menu (item 20), for
+status and explicit lifecycle actions. See the [dashboard runbook](RUNBOOKS.md#optional-gateway-monitoring-dashboard)
+for the interactive deployment wizard, client trust, security considerations, and isolated lifecycle commands.
+Nothing is deployed automatically.
 
 ---
 

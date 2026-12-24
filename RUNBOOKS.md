@@ -497,3 +497,169 @@ hostname selection; test-app use; client/source endpoints and networks; host fir
 FortiGate/SonicWall DNS behavior and records; DHCP distribution; production port 443; application owner validation;
 Fire TV acceptance; and production rollout. Confirm firmware/API limitations on each firewall before planning DNS
 steps. No DNS, firewall, NetBird, DHCP, AWS, or production-node changes have been performed by this implementation.
+
+## Optional gateway monitoring dashboard
+
+The dashboard is a separate Compose project and is **not deployed by default**. It does not configure or restart the
+gateway, NetBird, DNS, or the firewall and does not mount the Docker socket. It binds HTTPS to explicitly selected
+host IPv4 addresses on an unprivileged port. The backend has no TCP listener: a private Unix socket connects it to
+the authenticated Caddy proxy. Both containers run as the specified non-root host UID/GID, with capabilities
+dropped, read-only root filesystems, and resource limits. They use host networking so metrics can see the host's
+IPv4 sockets and interface counters. Host root and processes running as the same UID can access the private
+socket and files; use a dedicated account and restrict Docker access.
+
+### Interactive deployment wizard
+
+Use an approved maintenance window, a unique internal DNS name, an available TCP port above 1024, and assigned
+LAN and NetBird IPv4 addresses. Do not reuse the application gateway's hostname. DNS, certificate distribution,
+NetBird policy, and any source-restricted firewall rule are separate approvals; the commands below do not change
+them. The dashboard directory must be on the local Docker host and Docker must map the chosen UID/GID to the file
+owner (user namespace remapping or rootless Docker may require additional configuration).
+
+Run the CLI as the dedicated non-root dashboard owner, choose **Gateway Monitoring Dashboard** in the main menu
+(item 12) or gateway submenu (item 20), then choose **Deploy/redeploy dashboard** (item 3). The wizard:
+
+1. Reviews any existing configuration and offers to keep it unchanged or replace it. When replacing settings,
+   recognizable existing values are offered as defaults. Replacement overwrites custom Caddyfile directives.
+2. Requests the gateway listener IPv4 and port, throughput interface, dashboard DNS hostname, HTTPS port, LAN
+   and NetBird bind IPv4 addresses, and local username. The current account's non-root UID/GID is used for both
+   containers. Addresses must be assigned to this host; the operator must verify the intended interfaces and
+   approved source networks. Port 9443 is suggested; the wizard rejects a conflicting gateway listener.
+3. Prompts without terminal echo for a 12–72 byte local password and confirmation, or offers to retain a
+   recognizable existing bcrypt hash. It creates a bcrypt hash using the pinned, network-disabled Caddy container.
+   The password is not placed in command arguments or configuration.
+4. Keeps an existing certificate matching the selected hostname unless replacement is requested. Otherwise it
+   creates a self-signed certificate locally. A new certificate must be trusted by authorized clients.
+5. Shows the selected endpoints and asks for confirmation before generating or changing files or starting
+   containers. It validates the generated Caddy configuration and certificate, saves protected backups under
+   `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers.
+
+The wizard prints the certificate's SHA-256 fingerprint and its path. Securely distribute **only** `cert.pem` to
+authorized clients, verify its fingerprint through an independent channel, and install it in the appropriate
+client/browser trust store. The browser URL must use the chosen hostname and port, and DNS must resolve that
+hostname to the appropriate LAN or NetBird address. Do not bypass TLS verification. A replacement certificate
+requires clients to trust the new certificate. Plan renewal before the certificate's 365-day expiration.
+
+If deployment fails after the configuration is saved, the files remain in place and the CLI reports the backup
+location. Inspect dashboard status and logs; restore the needed files from that protected backup and explicitly
+redeploy if necessary. A failed Compose deployment can leave dashboard containers in a partial state; it does not
+roll back automatically.
+
+### Manual preparation (optional)
+
+For manual or noninteractive deployment, from the repository root as the dedicated non-root dashboard owner:
+
+```bash
+umask 077
+install -d -m 700 app-gateway/dashboard-private/tls app-gateway/dashboard-private/socket
+cp -n app-gateway/dashboard.env.example app-gateway/dashboard.env
+cp -n app-gateway/Caddyfile.dashboard.example app-gateway/dashboard-private/Caddyfile
+chmod 600 app-gateway/dashboard.env app-gateway/dashboard-private/Caddyfile
+id -u
+id -g
+```
+
+Edit `app-gateway/dashboard.env`: set `DASHBOARD_UID` and `DASHBOARD_GID` to the two `id` results, and set
+`GATEWAY_LISTEN_IP` and `GATEWAY_LISTEN_PORT` to the **running gateway's** IPv4 listener. Set
+`GATEWAY_INTERFACE` to the host interface to monitor, e.g. `wt0` for NetBird traffic. These settings are
+independent of `gateway.env`; update and reapply the dashboard if the gateway listener or interface changes.
+The interface counters include all traffic on that interface, not just gateway traffic.
+
+Edit `app-gateway/dashboard-private/Caddyfile`: replace the example hostname and port, and replace **both**
+example addresses after `bind` with this node's assigned LAN and NetBird IPv4 addresses. Never use `0.0.0.0` or
+a public address unless separately approved. The selected hostname must resolve to the appropriate LAN or NetBird
+address on each client. Review every field; example addresses are placeholders, not Lombard defaults.
+
+Generate a strong, unique password hash interactively. This command prompts inside an ephemeral, network-disabled
+container; do not put the password on a command line or in an environment file:
+
+```bash
+docker run --rm -it --network none --entrypoint caddy \
+  caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 hash-password --bcrypt-cost 10
+```
+
+Replace `monitor` with the desired local username and replace the entire placeholder hash in the Caddyfile with
+the resulting bcrypt hash. Paste it literally, including every `$`; the Caddyfile is mounted as a file, not passed
+through Compose variable interpolation. Treat the hash as sensitive and keep the Caddyfile mode `600`. This account
+is independent of application and operating-system accounts.
+
+Create a self-signed dashboard certificate. Replace the example hostname in both places with the exact chosen
+dashboard DNS name:
+
+```bash
+openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
+  -keyout app-gateway/dashboard-private/tls/key.pem \
+  -out app-gateway/dashboard-private/tls/cert.pem \
+  -subj '/CN=gateway-monitor.example.internal' \
+  -addext 'subjectAltName=DNS:gateway-monitor.example.internal' \
+  -addext 'basicConstraints=critical,CA:FALSE' \
+  -addext 'keyUsage=critical,digitalSignature,keyEncipherment' \
+  -addext 'extendedKeyUsage=serverAuth'
+chmod 600 app-gateway/dashboard-private/tls/key.pem
+```
+
+Protect and back up the private key appropriately; never commit it, the password hash, or the private directory.
+The certificate's hostname must match the browser URL. Securely distribute **only** `cert.pem` to authorized
+clients, verify its fingerprint through an independent channel, and install it in the appropriate client/browser
+trust store. Certificate trust is required on each client; do not bypass TLS verification. Plan certificate renewal
+and re-distribution before expiration.
+
+### Start, verify, and stop
+
+After review and explicit authorization, use **Gateway Monitoring Dashboard** from the main menu (item 12) or
+the gateway submenu (item 20). Its actions provide status, configuration checks, deploy/redeploy, start, stop,
+restart, logs, and container removal. Mutating actions prompt for confirmation. Direct commands bypass the
+legacy main menu's `.env` synchronization:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard validate
+bash scripts/edge-node-ops.sh app-gateway-dashboard deploy
+bash scripts/edge-node-ops.sh app-gateway-dashboard status
+bash scripts/edge-node-ops.sh app-gateway-dashboard logs
+```
+
+For noninteractive mutations, pass `--yes`. Passing `--yes` also skips the interactive wizard, so manually prepare
+the configuration and credentials first. Deploy/redeploy builds and recreates both dashboard containers;
+it can consume build resources and resets in-memory history. `validate` checks required files, example placeholders,
+and Compose syntax, not certificate trust, Caddyfile correctness, bind availability, or client access.
+Status reports container state, not application or HTTPS health.
+
+Use `https://<dashboard-hostname>:<port>/` from an authorized LAN client and an authorized NetBird client.
+Confirm the trusted certificate, a login prompt, rejection of wrong credentials, and the correct listener and
+interface. Verify that disallowed networks cannot connect. The listener indicator reflects a socket at the
+configured IPv4 address and port, not the owning process or end-to-end TLS/SNI health; continue using the gateway
+CLI status and TLS/SNI tests. Metrics errors and stale samples are displayed rather than treated as zero.
+
+After configuration, credential, or certificate changes, explicitly recreate the dashboard containers so Caddy
+reloads the mounted files:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard redeploy
+```
+
+`start` and `restart` operate on existing containers without applying edited configuration. Use `redeploy` to
+apply changes. To stop only the dashboard and later start its existing containers:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard stop
+bash scripts/edge-node-ops.sh app-gateway-dashboard start
+```
+
+`remove` stops and removes only dashboard containers, preserving configuration and images; use `deploy` to
+recreate them. All dashboard actions target the independent `edge-app-gateway-dashboard` Compose project.
+
+There is no automatic firewall management or login rate limiting. Restrict access to approved management clients
+at the network/firewall layer, use a strong unique password, and rotate it if exposed. HTTP Basic credentials are
+reused by browsers for the session; close the browser on shared devices. The dashboard collects 5-second samples
+with at most 30 minutes retained in memory; history disappears when it restarts. It does not reveal per-application
+requests or gateway-only throughput, and it is not a replacement for existing service monitoring.
+
+Offline tests: `python3 -m unittest discover -s tests -p test_gateway_dashboard.py -v`. An optional integration
+test starts a temporary Compose project bound only to a dynamically selected loopback port and builds a temporary
+image; it requires Docker, Compose, OpenSSL, and permission to use those local resources:
+
+```bash
+python3 -m unittest discover -s tests -p test_gateway_dashboard_integration.py -v
+```
+
+The CLI's mocked Docker and menu regression test is `bash tests/test-app-gateway-dashboard-ops.sh`.

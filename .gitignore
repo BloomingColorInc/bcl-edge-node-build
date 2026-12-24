@@ -1,5 +1,8 @@
 .env
+__pycache__/
 app-gateway/gateway.env
 app-gateway/generated/
 app-gateway/backups/
+app-gateway/dashboard.env
+app-gateway/dashboard-private/
 diagnostics/app-gateway-*

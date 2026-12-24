@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gateway monitor | BloomingEdge</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <img src="/logo.svg" alt="Blooming Color">
+    <div><span class="eyebrow">BLOOMINGEDGE</span><strong>Gateway monitor</strong></div>
+    <span class="readonly">Read-only</span>
+  </header>
+  <main>
+    <section class="intro">
+      <div><p class="eyebrow">INTERNAL APPS GATEWAY</p><h1>Gateway overview</h1>
+      <p>Live listener and network interface observations for this edge node.</p></div>
+      <div class="updated" id="updated" role="status">Waiting for samples</div>
+    </section>
+    <div id="error" class="notice" role="alert" hidden></div>
+    <section class="cards" aria-label="Current metrics">
+      <article class="card"><h2>Listener</h2><p class="value" id="health">Unknown</p><p id="endpoint">Waiting for data</p></article>
+      <article class="card"><h2>Established connections</h2><p class="value" id="connections">—</p><p>IPv4 sockets on the configured listener</p></article>
+      <article class="card"><h2>Interface receive</h2><p class="value" id="rx">—</p><p class="interface">Interface-wide, not gateway-only</p></article>
+      <article class="card"><h2>Interface transmit</h2><p class="value" id="tx">—</p><p class="interface">Interface-wide, not gateway-only</p></article>
+    </section>
+    <section class="charts">
+      <article class="card chart-card"><h2>Established connections</h2><p>Matching IPv4 local address and port</p><canvas id="connections-chart" aria-label="Established connections history" role="img"></canvas><div class="chart-caption">Last 30 minutes at most · oldest to newest</div></article>
+      <article class="card chart-card"><h2>Interface throughput</h2><p id="interface-label">All traffic on the selected interface</p><canvas id="traffic-chart" aria-label="Interface receive and transmit throughput history" role="img"></canvas><div class="chart-caption"><span class="legend rx"></span> Receive <span class="legend tx"></span> Transmit · bytes/sec</div></article>
+    </section>
+    <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Interface traffic includes other workloads. TLS passthrough does not expose per-app requests. History is kept in memory and resets when the dashboard restarts.</p></section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,6 @@
+**
+!app-gateway/
+!app-gateway/dashboard/
+!app-gateway/dashboard/**
+**/__pycache__/
+**/*.pyc

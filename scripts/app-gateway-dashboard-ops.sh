@@ -1,0 +1,454 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+source "$SCRIPT_DIR/edge-node-ui.sh"
+CONFIG_FILE="$REPO_ROOT/app-gateway/dashboard.env"
+PRIVATE_DIR="$REPO_ROOT/app-gateway/dashboard-private"
+COMPOSE_FILE="$REPO_ROOT/docker-compose.gateway-dashboard.yml"
+PROJECT_NAME="edge-app-gateway-dashboard"
+CADDY_IMAGE="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+WIZARD_STAGE=""
+WIZARD_BACKUP=""
+declare -a DOCKER_CMD=()
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+cleanup_wizard() {
+  if [[ -n "$WIZARD_STAGE" && -d "$WIZARD_STAGE" ]]; then
+    rm -rf -- "$WIZARD_STAGE"
+  fi
+}
+trap cleanup_wizard EXIT
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
+
+  status                 Show dashboard container state
+  validate               Check dashboard files and Compose configuration
+  deploy | redeploy      Build and recreate the dashboard containers
+  start                  Start existing dashboard containers (no build or recreation)
+  stop                   Stop dashboard containers, preserving configuration
+  restart                Restart existing dashboard containers
+  logs [--follow]        View dashboard logs
+  remove                 Remove dashboard containers, preserving files and images
+  menu                   Interactive dashboard menu
+
+Interactive deployment offers a configuration wizard. --yes skips the wizard
+and requires existing configuration; all mutations require confirmation.
+EOF
+}
+
+confirm_action() {
+  local prompt="$1"
+  shift
+  local option accepted=false answer
+  for option in "$@"; do
+    [[ "$option" == "--yes" ]] || die "Unknown option: $option"
+    accepted=true
+  done
+  [[ "$accepted" == true ]] && return 0
+  [[ -t 0 ]] || die "Noninteractive use requires --yes: $prompt"
+  read -r -p "$prompt [y/N] " answer
+  [[ "$answer" == y || "$answer" == Y ]] || die "Cancelled"
+}
+
+prepare_docker() {
+  local context endpoint
+  command -v docker >/dev/null 2>&1 || die "Docker CLI is not installed"
+  if docker info >/dev/null 2>&1; then
+    DOCKER_CMD=(docker)
+  elif command -v sudo >/dev/null 2>&1; then
+    DOCKER_CMD=(sudo -A docker)
+    "${DOCKER_CMD[@]}" info >/dev/null 2>&1 || die "Docker daemon unavailable or sudo authorization denied"
+  else
+    die "Docker daemon is unavailable"
+  fi
+  context="$("${DOCKER_CMD[@]}" context show)" || die "Cannot determine Docker context"
+  endpoint="$("${DOCKER_CMD[@]}" context inspect "$context" --format '{{.Endpoints.docker.Host}}')" \
+    || die "Cannot determine Docker endpoint"
+  [[ -z "${DOCKER_HOST:-}" || "$DOCKER_HOST" == unix://* ]] || die "Dashboard requires a local Docker endpoint"
+  [[ -z "${DOCKER_CONTEXT:-}" || "$context" == "$DOCKER_CONTEXT" ]] || die "Docker context mismatch"
+  [[ -z "${DOCKER_HOST:-}" ]] || endpoint="$DOCKER_HOST"
+  [[ "$endpoint" == unix://* ]] || die "Dashboard requires a local Docker endpoint"
+  "${DOCKER_CMD[@]}" compose version >/dev/null 2>&1 || die "Docker Compose plugin is required"
+}
+
+run_compose() {
+  env -u DASHBOARD_UID -u DASHBOARD_GID -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT \
+    -u GATEWAY_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
+    -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
+    "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
+    --env-file "$CONFIG_FILE" --file "$COMPOSE_FILE" "$@"
+}
+
+require_config() {
+  [[ -f "$CONFIG_FILE" ]] || die "Dashboard is not configured; follow RUNBOOKS.md: Optional gateway monitoring dashboard"
+  [[ -f "$COMPOSE_FILE" ]] || die "Missing dashboard Compose file: $COMPOSE_FILE"
+}
+
+check_files() {
+  local file
+  require_config
+  for file in "$PRIVATE_DIR/Caddyfile" "$PRIVATE_DIR/tls/cert.pem" "$PRIVATE_DIR/tls/key.pem"; do
+    [[ -f "$file" && -r "$file" ]] || die "Dashboard file missing or unreadable: $file"
+  done
+  [[ -d "$PRIVATE_DIR/socket" ]] || die "Dashboard socket directory is missing: $PRIVATE_DIR/socket"
+  if grep -Eq 'REPLACE_WITH_CADDY_BCRYPT_HASH|gateway-monitor\.example\.internal|192\.0\.2\.10|100\.64\.0\.10' "$PRIVATE_DIR/Caddyfile"; then
+    die "Dashboard Caddyfile still contains example placeholders"
+  fi
+}
+
+config_value() {
+  local file="$1" key="$2"
+  [[ -f "$file" ]] || return 0
+  awk -F= -v key="$key" '$1 == key { value=substr($0, length(key)+2); count++ }
+    END { if (count == 1) print value }' "$file"
+}
+
+prompt_value() {
+  local label="$1" default="$2"
+  if [[ -n "$default" ]]; then
+    read -r -p "$label [$default]: " REPLY
+    REPLY="${REPLY:-$default}"
+  else
+    read -r -p "$label: " REPLY
+  fi
+}
+
+prompt_yes() {
+  local answer
+  read -r -p "$1 [y/N] " answer
+  [[ "$answer" == y || "$answer" == Y ]]
+}
+
+valid_ipv4() {
+  local address="$1" part
+  local -a parts=()
+  [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS=. read -r -a parts <<< "$address"
+  for part in "${parts[@]}"; do
+    [[ "$part" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((10#$part <= 255)) || return 1
+  done
+  [[ "$address" != 0.0.0.0 && "$address" != 255.255.255.255 ]]
+}
+
+valid_hostname() {
+  local hostname="$1" label
+  local -a labels=()
+  [[ ${#hostname} -le 253 && "$hostname" =~ ^[a-zA-Z0-9.-]+$ && "$hostname" == *.* ]] || return 1
+  IFS=. read -r -a labels <<< "$hostname"
+  [[ "$hostname" != .* && "$hostname" != *. && "$hostname" != *..* ]] || return 1
+  for label in "${labels[@]}"; do
+    [[ ${#label} -le 63 && "$label" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]] || return 1
+  done
+}
+
+valid_port() {
+  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 >= "$2" && 10#$1 <= 65535))
+}
+
+assigned_address() {
+  ip -o -4 addr show | awk -v address="$1" '{split($4, a, "/"); if (a[1] == address) found=1} END {exit !found}'
+}
+
+wizard() {
+  local old_site="" old_host="" old_port="" old_bind="" old_lan="" old_netbird=""
+  local old_user="" old_hash="" gateway_ip gateway_port interface hostname port lan netbird username
+  local password="" password_confirm="" password_hash="" rotate_password=true rotate_cert=true answer
+  local gateway_env="$REPO_ROOT/app-gateway/gateway.env" caddyfile="$PRIVATE_DIR/Caddyfile" backup=""
+  local uid gid
+
+  printf '%s\n' "Dashboard deployment wizard: configuration and credentials stay local."
+  printf '%s\n' "The dashboard is separate from the gateway; firewall, DNS, NetBird, and client trust are not changed."
+  if [[ -f "$CONFIG_FILE" && -f "$caddyfile" ]]; then
+    printf 'Existing metrics configuration:\n'
+    for answer in GATEWAY_LISTEN_IP GATEWAY_LISTEN_PORT GATEWAY_INTERFACE DASHBOARD_UID DASHBOARD_GID; do
+      printf '  %s=%s\n' "$answer" "$(config_value "$CONFIG_FILE" "$answer")"
+    done
+    printf 'Existing dashboard site/bind directives:\n'
+    awk '/^[[:space:]]*https:\/\// || /^[[:space:]]*bind[[:space:]]/ {print "  " $0}' "$caddyfile"
+    if ! prompt_yes "Change dashboard settings or credentials?"; then
+      printf '%s\n' "Keeping all existing configuration and credentials."
+      confirm_action "Build and recreate only the dashboard containers? This resets dashboard history."
+      return 0
+    fi
+    printf '%s\n' "Changing settings replaces the Caddyfile; custom directives will not be preserved."
+    prompt_yes "Continue with replacement configuration?" || die "Cancelled"
+  elif [[ -e "$CONFIG_FILE" || -e "$caddyfile" || -e "$PRIVATE_DIR/tls/cert.pem" || -e "$PRIVATE_DIR/tls/key.pem" ]]; then
+    printf '%s\n' "Partial dashboard configuration exists; the wizard may replace existing files."
+    prompt_yes "Continue with replacement configuration?" || die "Cancelled"
+  fi
+
+  (( EUID != 0 )) || die "Run the configuration wizard as the dedicated non-root dashboard owner"
+  command -v ip >/dev/null 2>&1 || die "ip is required to verify assigned addresses"
+  command -v openssl >/dev/null 2>&1 || die "OpenSSL is required for certificate checks and generation"
+  uid="$(id -u)"; gid="$(id -g)"
+  [[ "$gid" != 0 ]] || die "Run the wizard with a non-root primary group"
+  printf 'Dashboard containers will run as the current account: UID %s, GID %s.\n' "$uid" "$gid"
+  gateway_ip="$(config_value "$CONFIG_FILE" GATEWAY_LISTEN_IP)"
+  [[ -n "$gateway_ip" ]] || gateway_ip="$(config_value "$gateway_env" APP_GATEWAY_LISTEN_IP)"
+  gateway_port="$(config_value "$CONFIG_FILE" GATEWAY_LISTEN_PORT)"
+  [[ -n "$gateway_port" ]] || gateway_port="$(config_value "$gateway_env" APP_GATEWAY_LISTEN_PORT)"
+  interface="$(config_value "$CONFIG_FILE" GATEWAY_INTERFACE)"
+  [[ -n "$interface" ]] || interface=wt0
+  old_site="$(awk '/^[[:space:]]*https:\/\// {gsub(/^[[:space:]]*https:\/\//, ""); split($1,a,":"); if (a[2] ~ /^[0-9]+$/) {h=a[1]; p=a[2]; n++}} END {if(n==1) print h, p}' "$caddyfile" 2>/dev/null || true)"
+  read -r old_host old_port <<< "$old_site"
+  old_bind="$(awk '$1 == "bind" && NF == 3 {a=$2; b=$3; n++} END {if(n==1) print a,b}' "$caddyfile" 2>/dev/null || true)"
+  read -r old_lan old_netbird <<< "$old_bind"
+  if [[ -f "$caddyfile" ]]; then
+    old_user="$(awk '$1=="basic_auth" && $2=="{" {inside=1; next} inside && $1=="}" {inside=0} inside && NF==2 && $1 !~ /^#/ {u=$1; n++} END {if(n==1) print u}' "$caddyfile")"
+    old_hash="$(awk '$1=="basic_auth" && $2=="{" {inside=1; next} inside && $1=="}" {inside=0} inside && NF==2 && $1 !~ /^#/ {h=$2; n++} END {if(n==1) print h}' "$caddyfile")"
+    [[ "$old_hash" =~ ^\$2[aby]\$[0-9][0-9]\$[./A-Za-z0-9]{53}$ ]] || old_hash=""
+  fi
+  prompt_value "Running gateway listener IPv4" "$gateway_ip"; gateway_ip="$REPLY"
+  valid_ipv4 "$gateway_ip" && assigned_address "$gateway_ip" || die "Gateway listener must be an assigned host IPv4 address"
+  prompt_value "Running gateway listener port" "${gateway_port:-443}"; gateway_port="$REPLY"
+  valid_port "$gateway_port" 1 || die "Invalid gateway listener port"
+  prompt_value "Host interface for throughput" "$interface"; interface="$REPLY"
+  [[ "$interface" =~ ^[A-Za-z0-9_.-]{1,15}$ && -d "/sys/class/net/$interface" ]] || die "Interface does not exist or is invalid"
+  prompt_value "Dashboard DNS hostname (distinct from application hostnames)" "$old_host"; hostname="$REPLY"
+  valid_hostname "$hostname" || die "Invalid dashboard DNS hostname"
+  if [[ -f "$REPO_ROOT/app-gateway/applications.conf" ]] && \
+    awk -v hostname="$hostname" 'tolower($2)==tolower(hostname) {found=1} END {exit !found}' "$REPO_ROOT/app-gateway/applications.conf"; then
+    die "Dashboard hostname must differ from the application gateway hostnames"
+  fi
+  prompt_value "Dashboard HTTPS TCP port" "${old_port:-9443}"; port="$REPLY"
+  valid_port "$port" 1024 || die "Dashboard port must be between 1024 and 65535"
+  printf '%s\n' "Available host IPv4 addresses:"
+  ip -o -4 addr show
+  prompt_value "Dashboard LAN bind IPv4" "$old_lan"; lan="$REPLY"
+  valid_ipv4 "$lan" && assigned_address "$lan" || die "LAN address must be an assigned host IPv4 address"
+  prompt_value "Dashboard NetBird bind IPv4" "$old_netbird"; netbird="$REPLY"
+  valid_ipv4 "$netbird" && assigned_address "$netbird" || die "NetBird address must be an assigned host IPv4 address"
+  [[ "$lan" != "$netbird" ]] || die "LAN and NetBird bind addresses must differ"
+  if [[ "$port" == "$gateway_port" && ( "$lan" == "$gateway_ip" || "$netbird" == "$gateway_ip" ) ]]; then
+    die "Dashboard listener conflicts with the configured gateway listener"
+  fi
+  prompt_value "Dashboard local username" "${old_user:-monitor}"; username="$REPLY"
+  [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || die "Username may contain only letters, digits, dot, underscore, and hyphen"
+
+  if [[ -n "$old_hash" ]] && ! prompt_yes "Replace the existing dashboard password?"; then
+    password_hash="$old_hash"
+    rotate_password=false
+  else
+    read -r -s -p "New dashboard password (12–72 bytes): " password; printf '\n'
+    read -r -s -p "Confirm dashboard password: " password_confirm; printf '\n'
+    [[ "$password" == "$password_confirm" ]] || die "Passwords do not match"
+    LC_ALL=C
+    ((${#password} >= 12 && ${#password} <= 72)) || die "Password must be 12–72 bytes"
+    unset password_confirm
+  fi
+  if [[ -r "$PRIVATE_DIR/tls/cert.pem" && -r "$PRIVATE_DIR/tls/key.pem" ]] \
+    && openssl x509 -in "$PRIVATE_DIR/tls/cert.pem" -noout -checkhost "$hostname" 2>/dev/null | grep -q '^Hostname .* does match certificate'; then
+    if ! prompt_yes "Replace the existing matching dashboard certificate?"; then rotate_cert=false; fi
+  fi
+  [[ "$rotate_cert" == false ]] || printf '%s\n' "A new self-signed certificate will need to be trusted on every authorized client."
+  printf 'Review: https://%s:%s/ on %s and %s; monitor %s:%s and interface %s; user %s (UID:GID %s:%s).\n' \
+    "$hostname" "$port" "$lan" "$netbird" "$gateway_ip" "$gateway_port" "$interface" "$username" "$uid" "$gid"
+  if [[ "$rotate_password" == true ]]; then
+    printf '%s\n' "Dashboard password: replace."
+  else
+    printf '%s\n' "Dashboard password: keep existing hash."
+  fi
+  if [[ "$rotate_cert" == true ]]; then
+    printf '%s\n' "Dashboard certificate: generate a new self-signed certificate."
+  else
+    printf '%s\n' "Dashboard certificate: keep existing certificate."
+  fi
+  confirm_action "Save these settings and build/recreate only the dashboard containers?"
+
+  prepare_docker
+  umask 077
+  if [[ -e "$PRIVATE_DIR" ]]; then
+    [[ -d "$PRIVATE_DIR" && ! -L "$PRIVATE_DIR" && "$(stat -c %u "$PRIVATE_DIR")" == "$uid" ]] \
+      || die "Dashboard private directory must be owned by the current account and not be a symlink"
+    [[ "$(stat -c %a "$PRIVATE_DIR")" == 700 ]] || die "Dashboard private directory must have mode 700"
+  else
+    install -d -m 700 "$PRIVATE_DIR"
+  fi
+  WIZARD_STAGE="$(mktemp -d "$PRIVATE_DIR/.wizard.XXXXXXXX")"
+  mkdir -m 700 "$WIZARD_STAGE/tls"
+  if [[ "$rotate_password" == true ]]; then
+    password_hash="$(printf '%s\n' "$password" | "${DOCKER_CMD[@]}" run --rm -i --network none --entrypoint caddy "$CADDY_IMAGE" hash-password --bcrypt-cost 10)" \
+      || die "Could not generate password hash"
+    unset password
+    [[ "$password_hash" =~ ^\$2[aby]\$[0-9][0-9]\$[./A-Za-z0-9]{53}$ ]] || die "Caddy returned an invalid password hash"
+  fi
+  if [[ "$rotate_cert" == true ]]; then
+    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 -quiet \
+      -keyout "$WIZARD_STAGE/tls/key.pem" -out "$WIZARD_STAGE/tls/cert.pem" \
+      -subj '/CN=Gateway dashboard' -addext "subjectAltName=DNS:$hostname" \
+      -addext 'basicConstraints=critical,CA:FALSE' \
+      -addext 'keyUsage=critical,digitalSignature,keyEncipherment' \
+      -addext 'extendedKeyUsage=serverAuth' >/dev/null || die "Certificate generation failed"
+  else
+    cp -- "$PRIVATE_DIR/tls/cert.pem" "$PRIVATE_DIR/tls/key.pem" "$WIZARD_STAGE/tls/"
+  fi
+  chmod 600 "$WIZARD_STAGE/tls/key.pem"
+  printf 'DASHBOARD_UID=%s\nDASHBOARD_GID=%s\nGATEWAY_LISTEN_IP=%s\nGATEWAY_LISTEN_PORT=%s\nGATEWAY_INTERFACE=%s\n' \
+    "$uid" "$gid" "$gateway_ip" "$gateway_port" "$interface" > "$WIZARD_STAGE/dashboard.env"
+  {
+    printf '{\n\tadmin off\n\tauto_https disable_redirects\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
+    printf 'https://%s:%s {\n\tbind %s %s\n' "$hostname" "$port" "$lan" "$netbird"
+    printf '\ttls /etc/dashboard/tls/cert.pem /etc/dashboard/tls/key.pem\n\tbasic_auth {\n\t\t%s %s\n\t}\n' "$username" "$password_hash"
+    printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n\t\tX-Frame-Options DENY\n\t\tReferrer-Policy no-referrer\n\t}\n'
+    printf '\treverse_proxy unix//run/dashboard/metrics.sock\n}\n'
+  } > "$WIZARD_STAGE/Caddyfile"
+  unset password_hash old_hash
+  "${DOCKER_CMD[@]}" run --rm --network none --user "$uid:$gid" \
+    -v "$WIZARD_STAGE/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$WIZARD_STAGE/tls:/etc/dashboard/tls:ro" \
+    --entrypoint caddy "$CADDY_IMAGE" validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+    || die "Dashboard Caddyfile or certificate validation failed; existing configuration was not changed"
+
+  for answer in "$PRIVATE_DIR/tls" "$PRIVATE_DIR/socket"; do
+    if [[ -e "$answer" ]]; then
+      [[ -d "$answer" && ! -L "$answer" && "$(stat -c %u "$answer")" == "$uid" && "$(stat -c %a "$answer")" == 700 ]] \
+        || die "Dashboard directory must be owned by the current account, mode 700, and not a symlink: $answer"
+    else
+      mkdir -m 700 "$answer"
+    fi
+  done
+  backup="$(mktemp -d "$PRIVATE_DIR/backup.XXXXXXXX")"
+  WIZARD_BACKUP="$backup"
+  [[ ! -f "$CONFIG_FILE" ]] || cp -- "$CONFIG_FILE" "$backup/dashboard.env"
+  [[ ! -f "$caddyfile" ]] || cp -- "$caddyfile" "$backup/Caddyfile"
+  [[ ! -f "$PRIVATE_DIR/tls/cert.pem" ]] || cp -- "$PRIVATE_DIR/tls/cert.pem" "$backup/cert.pem"
+  [[ ! -f "$PRIVATE_DIR/tls/key.pem" ]] || cp -- "$PRIVATE_DIR/tls/key.pem" "$backup/key.pem"
+  printf 'Previous configuration backup (if any): %s\n' "$backup"
+  mv -f -- "$WIZARD_STAGE/dashboard.env" "$CONFIG_FILE"
+  mv -f -- "$WIZARD_STAGE/Caddyfile" "$caddyfile"
+  mv -f -- "$WIZARD_STAGE/tls/cert.pem" "$PRIVATE_DIR/tls/cert.pem"
+  mv -f -- "$WIZARD_STAGE/tls/key.pem" "$PRIVATE_DIR/tls/key.pem"
+  printf 'Certificate for authorized clients: %s/tls/cert.pem\n' "$PRIVATE_DIR"
+  openssl x509 -in "$PRIVATE_DIR/tls/cert.pem" -noout -fingerprint -sha256
+}
+
+cmd_validate() {
+  [[ $# -eq 0 ]] || die "Usage: validate"
+  check_files
+  prepare_docker
+  run_compose config --quiet
+  printf '%s\n' "PASS: Dashboard files and Compose configuration are present and syntactically valid."
+  printf '%s\n' "Review the Caddyfile, certificate, ownership, bind addresses, and firewall before deployment."
+}
+
+cmd_status() {
+  [[ $# -eq 0 ]] || die "Usage: status"
+  require_config
+  prepare_docker
+  printf 'Dashboard Compose project: %s\n' "$PROJECT_NAME"
+  run_compose ps --all
+  printf '%s\n' "Container state does not verify HTTPS, authentication, or gateway application health."
+}
+
+cmd_deploy() {
+  if [[ -t 0 && $# -eq 0 ]]; then
+    wizard
+  else
+    confirm_action "Build and recreate only the dashboard containers? This consumes resources and resets dashboard history." "$@"
+  fi
+  check_files
+  prepare_docker
+  run_compose config --quiet
+  if ! run_compose up -d --build --force-recreate; then
+    [[ -z "$WIZARD_BACKUP" ]] || printf 'ERROR: New dashboard configuration remains in place; previous files are in %s\n' "$WIZARD_BACKUP" >&2
+    die "Dashboard deployment failed; inspect dashboard status and logs before retrying"
+  fi
+  printf '%s\n' "Dashboard deployment requested. Check status and verify HTTPS and login from authorized clients."
+  run_compose ps --all
+}
+
+cmd_mutate() {
+  local action="$1"
+  shift
+  case "$action" in
+    start) confirm_action "Start existing dashboard containers without applying configuration changes?" "$@" ;;
+    stop) confirm_action "Stop only the dashboard containers?" "$@" ;;
+    restart) confirm_action "Restart existing dashboard containers without applying configuration changes?" "$@" ;;
+    remove) confirm_action "Remove only dashboard containers, preserving configuration and images?" "$@" ;;
+    *) die "Unknown dashboard action: $action" ;;
+  esac
+  require_config
+  prepare_docker
+  case "$action" in
+    remove) run_compose rm --force --stop ;;
+    *) run_compose "$action" ;;
+  esac
+}
+
+cmd_logs() {
+  local -a options=(--tail 200)
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 1 && "$1" == "--follow" ]] || die "Usage: logs [--follow]"
+    options+=(--follow)
+  fi
+  require_config
+  prepare_docker
+  run_compose logs "${options[@]}"
+}
+
+menu() {
+  [[ -t 0 ]] || die "Interactive menu requires a terminal"
+  local choice
+  local -a command=()
+  while true; do
+    ui_clear
+    ui_panel_with_corner "BloomingEdge Node Operations" \
+      "Beta Version $(date +%Y) - Blooming Color, Inc" "bright_magenta" \
+      "Operations Console • Gateway Dashboard" \
+      "Read-only monitoring; separate project: $PROJECT_NAME."
+    ui_panel "Dashboard Actions" "bright_magenta" \
+      "$(ui_menu_item 1 "Status")" \
+      "$(ui_menu_item 2 "Validate configuration")" \
+      "$(ui_menu_item 3 "Deploy/redeploy dashboard")" \
+      "$(ui_menu_item 4 "Start existing dashboard")" \
+      "$(ui_menu_item 5 "Stop dashboard")" \
+      "$(ui_menu_item 6 "Restart dashboard")" \
+      "$(ui_menu_item 7 "View logs")" \
+      "$(ui_menu_item 8 "Follow logs")" \
+      "$(ui_menu_item 9 "Remove dashboard containers")"
+    ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
+    read -r -p "Select action > " choice
+    case "$choice" in
+      1) command=(status) ;;
+      2) command=(validate) ;;
+      3) command=(deploy) ;;
+      4) command=(start) ;;
+      5) command=(stop) ;;
+      6) command=(restart) ;;
+      7) command=(logs) ;;
+      8) command=(logs --follow) ;;
+      9) command=(remove) ;;
+      b|B) return 0 ;;
+      q|Q) exit 0 ;;
+      *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
+    esac
+    if ((${#command[@]})); then
+      bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" "${command[@]}" || printf 'WARN: Dashboard action did not complete.\n' >&2
+    fi
+    read -r -p "Press Enter to continue..." _
+  done
+}
+
+main() {
+  local command="${1:-help}"
+  shift || true
+  case "$command" in
+    status) cmd_status "$@" ;;
+    validate) cmd_validate "$@" ;;
+    deploy|redeploy|apply) cmd_deploy "$@" ;;
+    start|stop|restart|remove) cmd_mutate "$command" "$@" ;;
+    logs) cmd_logs "$@" ;;
+    menu) menu "$@" ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; die "Unknown command: $command" ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

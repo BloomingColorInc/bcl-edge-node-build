@@ -312,9 +312,9 @@ if command -v script >/dev/null 2>&1; then
   prefix_ten="${row_ten%%Build pinned image*}"
   [[ "${#prefix_one}" -eq "${#prefix_ten}" ]] \
     || fail_test "single- and double-digit gateway labels should align in one column"
-  row_nineteen_line="$(grep -nF '19) Allow gateway ports (443/8443) on LAN' <<< "$menu_output" | cut -d: -f 1)"
+  row_twenty_line="$(grep -nF '20) Gateway monitoring dashboard' <<< "$menu_output" | cut -d: -f 1)"
   row_enable_line="$(grep -nF 'e) Enable gateway in configuration' <<< "$menu_output" | cut -d: -f 1)"
-  ((row_enable_line == row_nineteen_line + 2)) \
+  ((row_enable_line == row_twenty_line + 2)) \
     || fail_test "gateway controls should be separated from numbered actions by a blank row"
 fi
 
