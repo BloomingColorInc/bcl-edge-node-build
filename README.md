@@ -17,7 +17,8 @@ Purpose: Site Edge Infrastructure (Intersite Connectivity, Remote Access, Networ
 
 # 1. Overview
 
-BloomingEdge Nodes provide localized edge infrastructure for intersite connectivity, secure remote access, and network device monitoring at each site.
+BloomingEdge Nodes are physical machines on-premises at Lombard and Louisville, providing localized edge
+infrastructure for intersite connectivity, secure remote access, and network device monitoring at each site.
 
 Primary functions:
 
@@ -26,13 +27,30 @@ Primary functions:
 * Remote User Access
 * LibreNMS Distributed Poller
 * Portainer Server
-* Optional, independently managed Internal Apps Gateway
+* Optional, independently managed Internal Apps Gateway for clientless, agentless access to AWS internal apps
+  over the NetBird overlay
 * Maintenance Automation
 * Emergency GUI Administration
 
 When the node is used as a LibreNMS poller, it should point `RRDCACHED` at the central Triad LibreNMS host so graph data is written to the shared RRD set rather than only to the edge node.
 
 High Availability is provided by retaining existing NetBird Routing Peers as secondary routing peers.
+
+## Edge node architecture
+
+The diagram shows the documented node roles and their connections to AWS Triad; it is not a live service
+inventory. The poller, Portainer, gateway, and dashboard appear only when deployed, and host services depend on
+node configuration. For the reported Lombard gateway and dashboard deployment, see the
+[deployment snapshot](#internal-apps-gateway-optional).
+
+![Edge node architecture: site LAN, gateway, monitoring, and management connections to AWS Triad via NetBird](img/edge-node-architecture.svg)
+
+[Open or download the reusable SVG](img/edge-node-architecture.svg).
+
+The gateway and dashboard use separate Compose projects. The dashboard observes host socket and interface
+counters, not per-application HTTP traffic. The optional `local-stack` Compose profile can also run a local
+LibreNMS instance, dispatcher, MariaDB, and Redis; it is not shown as a running service in the diagram.
+Connectivity depends on approved DNS, firewall rules, NetBird routes and policies, and application authorization.
 
 ---
 
@@ -474,10 +492,16 @@ If omitted, the default poller group is `1`.
 
 ### Internal Apps Gateway (optional)
 
-The optional gateway provides LAN clients without NetBird access to specifically enabled Blooming Color internal
-applications. Caddy Layer 4 inspects TLS ClientHello SNI and forwards the unchanged TLS stream to the fixed AWS
-NetBird ingress `100.115.206.224:443`; TLS is still terminated by the existing AWS Caddy instance. The gateway
-does not store application certificates or application credentials.
+The optional Internal Apps Gateway provides **clientless, agentless access** from the site LAN to specifically
+enabled Blooming Color internal applications running in AWS. Users can access those applications with their normal
+browser without installing a NetBird client or another gateway agent on their device. The edge node, not the client
+device, connects to AWS over the NetBird overlay network.
+
+The path is **LAN browser → site gateway → NetBird overlay → AWS ingress → internal application**. Caddy Layer 4
+inspects TLS ClientHello SNI and forwards the unchanged TLS stream to the fixed AWS NetBird ingress
+`100.115.206.224:443`; TLS is still terminated by the existing AWS Caddy instance. The gateway does not store
+application certificates or application credentials. Appropriate DNS, network access, and application
+authentication and authorization are still required.
 
 The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
 deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
@@ -491,6 +515,12 @@ Known listener addresses:
 | --- | --- | --- |
 | LOU | `bcl-edge-lou-01` | `10.130.10.101` |
 | LOM | `bcl-edge-lom-01` | `192.9.200.249` |
+
+**Lombard deployment snapshot (2026-12-24):** The gateway was reported working on `192.9.200.249:443`,
+with TLS/SNI checks passing for the six configured production and test hostnames. The dashboard was configured
+separately on TCP `19443` after TCP `9443` was found occupied; its two containers were reported up immediately
+after redeployment. This is a point-in-time report, not a current health guarantee. Dashboard DNS resolution,
+client certificate trust, authenticated access, and sustained readiness still require verification.
 
 The version-controlled application inventory is in `app-gateway/applications.conf`. It lists three production and
 three test hostnames. No application is enabled by default; enabling a test hostname requires `--allow-test`.
@@ -588,12 +618,31 @@ general bootstrap or repair mode as part of gateway deployment.
 #### Optional gateway monitoring dashboard
 
 A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
-traffic history. Interface traffic includes other workloads; listener status does not prove process identity or
-application health. The dashboard has its own local password and certificate and does not change or restart the
-gateway. Open **Gateway Monitoring Dashboard** in the main menu (item 12), or the gateway menu (item 20), for
-status and explicit lifecycle actions. See the [dashboard runbook](RUNBOOKS.md#optional-gateway-monitoring-dashboard)
-for the interactive deployment wizard, client trust, security considerations, and isolated lifecycle commands.
-Nothing is deployed automatically.
+traffic history. It runs in its own `edge-app-gateway-dashboard` Compose project, uses a local password and
+certificate, and does not change or restart the gateway. The dark theme is the default; the light/dark switch
+remembers the preference in the browser.
+
+Samples are taken every five seconds and kept in memory for up to 30 minutes. Connection counts match the configured
+local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
+identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP requests.
+
+Open **Gateway Monitoring Dashboard** in the main menu (item 12), or the gateway menu (item 20), for status,
+deploy/redeploy, start, stop, restart, logs, and removal. The deployment wizard prompts for the listener, interface,
+dashboard hostname, unprivileged HTTPS port, bind addresses, credentials, and certificate; it asks for confirmation
+before saving and recreating containers. DNS, client certificate trust, NetBird policy, and any firewall rules must
+be arranged separately. See the [dashboard runbook](RUNBOOKS.md#optional-gateway-monitoring-dashboard) for
+prerequisites, client trust, security considerations, and isolated lifecycle commands. Nothing is deployed
+automatically.
+
+The following screenshots use **illustrative sample data**, not live gateway metrics:
+
+**Dark theme**
+
+![Gateway monitoring dashboard in dark theme with sample metrics](img/gateway-dashboard-dark.png)
+
+**Light theme**
+
+![Gateway monitoring dashboard in light theme with sample metrics](img/gateway-dashboard-light.png)
 
 ---
 

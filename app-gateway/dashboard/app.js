@@ -1,7 +1,34 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
+const themeKey = "gateway-dashboard-theme";
 let current = null;
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  byId("brand-logo").src = theme === "light" ? "/logo-light.svg" : "/logo.svg";
+  const toggle = byId("theme-toggle");
+  toggle.setAttribute("aria-pressed", String(theme === "light"));
+  toggle.textContent = `Light mode: ${theme === "light" ? "On" : "Off"}`;
+  if (current) drawCharts(current);
+}
+
+let savedTheme;
+try {
+  savedTheme = localStorage.getItem(themeKey);
+} catch (error) {
+  console.warn("Dashboard theme preference could not be read:", error);
+}
+setTheme(savedTheme === "light" ? "light" : "dark");
+byId("theme-toggle").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  setTheme(theme);
+  try {
+    localStorage.setItem(themeKey, theme);
+  } catch (error) {
+    console.warn("Dashboard theme preference could not be saved:", error);
+  }
+});
 
 function rate(value) {
   if (value === null || !Number.isFinite(value)) return "—";
@@ -25,8 +52,9 @@ function draw(id, history, series) {
   const left = 55, right = 10, top = 12, bottom = 25;
   ctx.font = "12px Calibri, sans-serif";
   ctx.textAlign = "right";
-  ctx.fillStyle = "#d3cbd0";
-  ctx.strokeStyle = "#51454c";
+  const colors = getComputedStyle(document.documentElement);
+  ctx.fillStyle = colors.getPropertyValue("--muted").trim();
+  ctx.strokeStyle = colors.getPropertyValue("--border").trim();
   for (let i = 0; i <= 4; i++) {
     const y = top + (height - top - bottom) * i / 4;
     ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width - right, y); ctx.stroke();
@@ -47,6 +75,14 @@ function draw(id, history, series) {
   }
 }
 
+function drawCharts(data) {
+  const colors = getComputedStyle(document.documentElement);
+  const rx = colors.getPropertyValue("--chart-rx").trim();
+  const tx = colors.getPropertyValue("--chart-tx").trim();
+  draw("connections-chart", data.history, [{key: "connections", color: rx}]);
+  draw("traffic-chart", data.history, [{key: "rx_bytes_per_second", color: rx}, {key: "tx_bytes_per_second", color: tx}]);
+}
+
 function render(data) {
   current = data;
   const sample = data.history.at(-1);
@@ -65,8 +101,7 @@ function render(data) {
   if (stale) errors.push("Metrics are stale; inspect the dashboard backend.");
   byId("error").hidden = !errors.length;
   byId("error").textContent = errors.join(" · ");
-  draw("connections-chart", data.history, [{key: "connections", color: "#f97fb5"}]);
-  draw("traffic-chart", data.history, [{key: "rx_bytes_per_second", color: "#f97fb5"}, {key: "tx_bytes_per_second", color: "#7ee2a0"}]);
+  drawCharts(data);
 }
 
 async function refresh() {
@@ -84,6 +119,6 @@ async function refresh() {
   }
 }
 
-window.addEventListener("resize", () => { if (current) render(current); });
+window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
 setInterval(refresh, 5000);

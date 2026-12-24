@@ -24,6 +24,7 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.svg": ("logo.svg", "image/svg+xml"),
+    "/logo-light.svg": ("logo-light.svg", "image/svg+xml"),
 }
 
 

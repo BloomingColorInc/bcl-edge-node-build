@@ -101,6 +101,7 @@ class DashboardIntegration(unittest.TestCase):
                     self.fail("HTTPS proxy did not become ready:\n" + command(*compose, "logs", "--no-color"))
                 self.assertEqual(request("/")[0], 401)
                 self.assertEqual(request("/api/metrics", "monitor:wrong")[0], 401)
+                self.assertEqual(request("/logo-light.svg")[0], 401)
                 for attempt in range(20):
                     status, page = request("/", "monitor:" + PASSWORD)
                     if status == 200:
@@ -109,6 +110,9 @@ class DashboardIntegration(unittest.TestCase):
                 else:
                     self.fail(f"Dashboard returned HTTP {status}:\n" + command(*compose, "logs", "--no-color"))
                 self.assertIn(b"Gateway overview", page)
+                status, logo = request("/logo-light.svg", "monitor:" + PASSWORD)
+                self.assertEqual(status, 200)
+                self.assertEqual(logo, (ROOT / "app-gateway/dashboard/logo-light.svg").read_bytes())
                 status, body = request("/api/metrics", "monitor:" + PASSWORD)
                 self.assertEqual(status, 200)
                 data = json.loads(body)

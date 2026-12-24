@@ -624,6 +624,7 @@ the configuration and credentials first. Deploy/redeploy builds and recreates bo
 it can consume build resources and resets in-memory history. `validate` checks required files, example placeholders,
 and Compose syntax, not certificate trust, Caddyfile correctness, bind availability, or client access.
 Status reports container state, not application or HTTPS health.
+The dashboard's Light mode toggle saves the preference locally in that browser; dark mode is the default.
 
 Use `https://<dashboard-hostname>:<port>/` from an authorized LAN client and an authorized NetBird client.
 Confirm the trusted certificate, a login prompt, rejection of wrong credentials, and the correct listener and

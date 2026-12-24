@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1190" viewBox="0 0 1800 1190" role="img" aria-labelledby="title description">
+  <title id="title">BloomingEdge node architecture</title>
+  <desc id="description">Conceptual architecture for a physical BloomingEdge node on-premises at Lombard or Louisville, showing clientless access to AWS internal applications through the edge gateway and NetBird overlay; distributed LibreNMS polling; Triad management and SNMP; and the independent gateway monitoring dashboard. Components depend on deployment and the diagram is not a live service inventory.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7f2346"/>
+    </marker>
+    <style>
+      text { font-family: "Futura PT", Calibri, Arial, sans-serif; fill: #211b1e; }
+      .eyebrow { font-size: 15px; font-weight: 700; letter-spacing: 2.4px; fill: #7f2346; }
+      .title { font-size: 42px; font-weight: 700; }
+      .subtitle { font-size: 19px; fill: #51464c; }
+      .column { font-size: 21px; font-weight: 700; }
+      .small { font-size: 15px; fill: #51464c; }
+      .section { font-size: 14px; font-weight: 700; letter-spacing: 1.1px; fill: #7f2346; }
+      .cardtitle { font-size: 19px; font-weight: 700; }
+      .cardbody { font-size: 16px; fill: #51464c; }
+      .flow { font-size: 14px; font-weight: 700; fill: #7f2346; }
+      .foot { font-size: 16px; fill: #51464c; }
+      .container { fill: #fff; stroke: #ded5d9; stroke-width: 1.5; }
+      .card { fill: #fff; stroke: #c9bec3; stroke-width: 1.5; }
+      .path { fill: none; stroke: #7f2346; stroke-width: 2.5; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1800" height="1190" fill="#f7f5f6"/>
+  <rect x="0" y="0" width="1800" height="8" fill="#d50057"/>
+  <text x="54" y="52" class="eyebrow">BLOOMINGEDGE  /  TECHNICAL ARCHITECTURE</text>
+  <text x="54" y="103" class="title">Edge node to AWS Triad</text>
+  <text x="54" y="137" class="subtitle">Clientless application access, distributed monitoring, and secure operations</text>
+  <rect x="1391" y="54" width="355" height="48" rx="24" fill="#fff" stroke="#d8cdd2"/>
+  <text x="1568.5" y="84" text-anchor="middle" class="small">Conceptual  ·  not a live inventory</text>
+
+  <!-- Location boundaries -->
+  <rect x="48" y="190" width="285" height="770" rx="18" class="container"/>
+  <rect x="353" y="190" width="780" height="770" rx="18" fill="#fdf5f8" stroke="#7f2346" stroke-width="3"/>
+  <rect x="1153" y="190" width="192" height="770" rx="18" fill="#f7eaf0" stroke="#e5d3da" stroke-width="1.5"/>
+  <rect x="1365" y="190" width="387" height="770" rx="18" class="container"/>
+
+  <text x="72" y="229" class="column">Site LAN</text>
+  <text x="72" y="252" class="small">Users and local devices</text>
+  <text x="378" y="229" class="column">BloomingEdge node</text>
+  <text x="378" y="252" class="small">Physical machine on-premises · Lombard or Louisville</text>
+  <rect x="736" y="207" width="185" height="42" rx="21" fill="#7f2346"/>
+  <text x="828.5" y="233" text-anchor="middle" style="font-size:14px;font-weight:700;letter-spacing:1px;fill:#fff">REPOSITORY FOCUS</text>
+  <rect x="948" y="207" width="161" height="42" rx="21" fill="#f7eaf0" stroke="#e5d3da"/>
+  <text x="1028.5" y="233" text-anchor="middle" class="flow">NetBird peer</text>
+  <text x="1178" y="229" class="column">NetBird</text>
+  <text x="1178" y="252" class="small">Encrypted overlay</text>
+  <text x="1390" y="229" class="column">AWS Triad</text>
+  <text x="1390" y="252" class="small">Central services and applications</text>
+
+  <!-- Application access -->
+  <text x="72" y="302" class="section">01  APPLICATION ACCESS</text>
+  <rect x="72" y="317" width="237" height="108" rx="12" class="card"/>
+  <text x="90" y="350" class="cardtitle">LAN browser</text>
+  <text x="90" y="378" class="cardbody">No NetBird client or</text>
+  <text x="90" y="400" class="cardbody">gateway agent required</text>
+  <rect x="378" y="317" width="414" height="108" rx="12" class="card"/>
+  <rect x="378" y="317" width="5" height="108" rx="2.5" fill="#d50057"/>
+  <text x="399" y="350" class="cardtitle">Internal Apps Gateway</text>
+  <text x="399" y="378" class="cardbody">Caddy Layer 4 · SNI allowlist</text>
+  <text x="399" y="400" class="cardbody">Unchanged TLS stream</text>
+  <rect x="1390" y="317" width="337" height="108" rx="12" class="card"/>
+  <text x="1410" y="350" class="cardtitle">AWS Caddy ingress</text>
+  <text x="1410" y="378" class="cardbody">TLS termination and host routing</text>
+  <text x="1410" y="400" class="cardbody">→ Enabled internal applications</text>
+  <path d="M 310 371 H 376" class="path"/>
+  <path d="M 793 371 H 1388" class="path"/>
+  <text x="902" y="358" text-anchor="middle" class="flow">TLS passthrough · TCP 443</text>
+
+  <!-- Distributed polling -->
+  <text x="72" y="472" class="section">02  DISTRIBUTED MONITORING</text>
+  <rect x="72" y="487" width="237" height="108" rx="12" class="card"/>
+  <text x="90" y="520" class="cardtitle">Site devices</text>
+  <text x="90" y="548" class="cardbody">Local network and</text>
+  <text x="90" y="570" class="cardbody">edge infrastructure</text>
+  <rect x="378" y="487" width="414" height="108" rx="12" class="card"/>
+  <rect x="378" y="487" width="5" height="108" rx="2.5" fill="#7f2346"/>
+  <text x="399" y="520" class="cardtitle">LibreNMS distributed poller</text>
+  <text x="399" y="548" class="cardbody">Collects site device measurements</text>
+  <text x="399" y="570" class="cardbody">Assigned to the site poller group</text>
+  <rect x="1390" y="487" width="337" height="108" rx="12" class="card"/>
+  <text x="1410" y="520" class="cardtitle">Central LibreNMS</text>
+  <text x="1410" y="548" class="cardbody">MariaDB and Redis coordination</text>
+  <text x="1410" y="570" class="cardbody">RRDCached graph data</text>
+  <path d="M 377 541 H 311" class="path"/>
+  <rect x="315" y="505" width="57" height="27" rx="6" fill="#fff" stroke="#ded5d9"/>
+  <text x="343.5" y="524" text-anchor="middle" class="flow">SNMP</text>
+  <path d="M 793 541 H 1388" class="path"/>
+  <text x="929" y="528" text-anchor="middle" class="flow">DB / Redis / RRDCached</text>
+
+  <!-- Remote management -->
+  <text x="72" y="642" class="section">03  REMOTE OPERATIONS</text>
+  <rect x="378" y="657" width="570" height="116" rx="12" class="card"/>
+  <rect x="378" y="657" width="5" height="116" rx="2.5" fill="#636569"/>
+  <text x="399" y="690" class="cardtitle">Host management and monitoring</text>
+  <text x="399" y="718" class="cardbody">SSH · Portainer Server (Docker socket) · host snmpd</text>
+  <text x="399" y="742" class="cardbody">Access restricted by network policy and authorization</text>
+  <rect x="1390" y="657" width="337" height="116" rx="12" class="card"/>
+  <text x="1410" y="690" class="cardtitle">Triad operators / LibreNMS</text>
+  <text x="1410" y="718" class="cardbody">Administration and node polling</text>
+  <text x="1410" y="742" class="cardbody">via authorized overlay access</text>
+  <path d="M 1389 715 H 951" class="path"/>
+  <text x="1030" y="702" text-anchor="middle" class="flow">SSH · HTTPS · SNMP</text>
+  <text x="1030" y="742" text-anchor="middle" class="small">22 / 9443 / UDP 161</text>
+
+  <!-- Dashboard -->
+  <text x="72" y="816" class="section">04  GATEWAY DASHBOARD</text>
+  <rect x="72" y="831" width="237" height="108" rx="12" class="card"/>
+  <text x="90" y="864" class="cardtitle">Authorized user</text>
+  <text x="90" y="892" class="cardbody">LAN or NetBird access</text>
+  <text x="90" y="914" class="cardbody">using HTTPS</text>
+  <rect x="378" y="831" width="316" height="108" rx="12" class="card"/>
+  <rect x="378" y="831" width="5" height="108" rx="2.5" fill="#d50057"/>
+  <text x="399" y="864" class="cardtitle">Dashboard web</text>
+  <text x="399" y="892" class="cardbody">Caddy HTTPS and local login</text>
+  <text x="399" y="914" class="cardbody">Lombard: HTTPS TCP 19443</text>
+  <rect x="769" y="831" width="340" height="108" rx="12" class="card"/>
+  <text x="789" y="864" class="cardtitle">Metrics backend</text>
+  <text x="789" y="892" class="cardbody">Read-only host socket and</text>
+  <text x="789" y="914" class="cardbody">interface counter observations</text>
+  <path d="M 310 885 H 376" class="path"/>
+  <path d="M 695 885 H 767" class="path"/>
+  <rect x="699" y="838" width="64" height="40" rx="6" fill="#fff" stroke="#ded5d9"/>
+  <text x="731" y="854" text-anchor="middle" class="flow">Unix</text>
+  <text x="731" y="870" text-anchor="middle" class="flow">socket</text>
+
+  <rect x="48" y="993" width="1704" height="151" rx="16" fill="#fff" stroke="#ded5d9" stroke-width="1.5"/>
+  <text x="74" y="1029" class="section">READING THE DIAGRAM</text>
+  <text x="74" y="1062" class="foot">Gateway, dashboard, poller and Portainer are shown as deployed roles, not a claim that they are currently running.</text>
+  <text x="74" y="1090" class="foot">The gateway and dashboard use separate Compose projects. Interface traffic is not gateway-only; listener status is not end-to-end health.</text>
+  <text x="74" y="1118" class="foot">DNS, firewall rules, NetBird routes and policies, client trust, and application authorization remain separate requirements.</text>
+</svg>

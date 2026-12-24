@@ -87,6 +87,16 @@ class MetricsTests(unittest.TestCase):
                     headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
                     self.assertIn(b"200 OK", headers)
                     self.assertEqual(json.loads(body)["listener"], "127.0.0.1:8080")
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.connect(str(path))
+                        client.sendall(b"GET /logo-light.svg HTTP/1.0\r\n\r\n")
+                        parts = []
+                        while chunk := client.recv(65536):
+                            parts.append(chunk)
+                    headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
+                    self.assertIn(b"200 OK", headers)
+                    self.assertIn(b"image/svg+xml", headers)
+                    self.assertEqual(body, (PATH.parent / "logo-light.svg").read_bytes())
                 finally:
                     server.shutdown()
                     thread.join()
