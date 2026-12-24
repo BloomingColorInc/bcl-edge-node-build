@@ -481,8 +481,9 @@ does not store certificates or application credentials.
 
 The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
 deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
-to the configured site LAN address and TCP port; it does not publish ports, configure host routes, or manage NetBird,
-Docker, the host firewall, DNS, DHCP, AWS, or the existing `edge-node` Compose project.
+to the configured site LAN address and TCP port; deployment does not publish ports, configure host routes, or manage
+NetBird, Docker, the host firewall, DNS, DHCP, AWS, or the existing `edge-node` Compose project. The separate
+`allow-ports` action can change UFW only when explicitly selected and confirmed.
 
 Known listener addresses:
 
@@ -537,6 +538,16 @@ The image uses Caddy `2.11.9` and caddy-l4 commit
 `83261eddca6a4a20bcdb8790f6393d9e6f140abf`, with amd64-pinned official Caddy base-image digests. caddy-l4 is an
 experimental plugin whose API can change. Review its upstream compatibility and pin updates before rebuilding.
 
+The Compose service runs Caddy as UID 0 with all capabilities dropped except `NET_BIND_SERVICE`, and keeps
+`no-new-privileges`, a read-only root filesystem, and host networking. UID 0 is a security tradeoff: review and
+approve it before production deployment. The image default remains non-root. Under Docker, a configured capability
+may be present only in a non-root process's bounding set; with `no-new-privileges`, file capabilities cannot add
+the missing privilege. Consequently TCP/8443 can work while TCP/443 fails with `bind: permission denied`.
+Deployment checks the process's actual capabilities and Caddy-owned listener before reporting readiness; on failure
+it stops the gateway and reports the gateway-only snapshot. See the [runbook](RUNBOOKS.md#internal-apps-gateway)
+for verification, production acceptance, and rollback. This Compose-only change requires recreation, not an image
+rebuild, if the current pinned gateway image is already built.
+
 ```bash
 bash scripts/edge-node-ops.sh app-gateway test
 bash scripts/edge-node-ops.sh app-gateway verify
@@ -552,6 +563,14 @@ The repository includes an offline CLI/configuration regression test:
 
 ```bash
 bash tests/test-app-gateway-ops.sh
+```
+
+On an approved isolated development Docker host, build a separately tagged image and run the restricted-port
+integration test. It uses a private network namespace with privileged ports enforced and never binds host TCP/443:
+
+```bash
+docker build --platform linux/amd64 -t bcl-app-gateway-test:local -f Dockerfile.caddy .
+APP_GATEWAY_TEST_IMAGE=bcl-app-gateway-test:local bash tests/test-app-gateway-privileged.sh --yes
 ```
 
 An optional Docker integration test requires the locally built image, Docker Compose, OpenSSL, curl, and free

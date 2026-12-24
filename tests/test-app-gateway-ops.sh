@@ -156,6 +156,99 @@ if MOCK_UFW_INACTIVE=1 gateway allow-ports --yes >/dev/null 2>&1; then
 fi
 [[ "$(wc -l < "$MOCK_UFW_RULES")" -eq 2 ]] || fail_test "inactive UFW must leave configured rules unchanged"
 
+cat > "$TEST_ROOT/mock-deploy.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$1/scripts/app-gateway-ops.sh"
+TEST_DATA="$2"
+TEST_OUTCOME="$3"
+GENERATED_DIR="$TEST_DATA/generated"
+GENERATED_CADDYFILE="$GENERATED_DIR/Caddyfile"
+validate_config() {
+  CFG[APP_GATEWAY_SITE_CODE]=LOU
+  CFG[APP_GATEWAY_ENABLED]=true
+  CFG[APP_GATEWAY_ENABLED_HOSTNAMES]=robin.internal-apps.aws.internal.bloomingcolor.com
+  CFG[APP_GATEWAY_LISTEN_IP]=127.0.0.1
+  CFG[APP_GATEWAY_LISTEN_PORT]=443
+}
+confirm_action() { :; }
+prepare_docker() { :; }
+image_exists() { :; }
+preflight() { :; }
+new_candidate() {
+  local candidate
+  candidate="$(mktemp "$TEST_DATA/candidate.XXXXXX")"
+  printf 'candidate configuration\n' > "$candidate"
+  printf '%s' "$candidate"
+}
+run_caddy_validation() { :; }
+check_local_listener_address() { :; }
+gateway_port_available() { :; }
+gateway_snapshot() { SNAPSHOT_DIR="$TEST_DATA/snapshot"; }
+wait_gateway_ready() { [[ "$TEST_OUTCOME" == success ]]; }
+run_compose() { printf '%s\n' "$*" >> "$TEST_DATA/compose.log"; }
+cmd_deploy --yes
+EOF
+mkdir -p "$TEST_ROOT/deploy-failure/generated" "$TEST_ROOT/deploy-success"
+printf 'old hash\n' > "$TEST_ROOT/deploy-failure/generated/active.sha256"
+if bash "$TEST_ROOT/mock-deploy.sh" "$SOURCE_ROOT" "$TEST_ROOT/deploy-failure" failure \
+  >"$TEST_ROOT/deploy-failure/output" 2>&1; then
+  fail_test "deployment must fail when the listener never becomes ready"
+fi
+grep -Fxq 'stop app-gateway' "$TEST_ROOT/deploy-failure/compose.log" \
+  || fail_test "failed deployment must stop the gateway restart loop"
+grep -q 'Gateway deployment failed' "$TEST_ROOT/deploy-failure/output" \
+  || fail_test "failed deployment must report its failure"
+! grep -q 'Gateway is ready' "$TEST_ROOT/deploy-failure/output" \
+  || fail_test "failed deployment must not report readiness"
+[[ ! -e "$TEST_ROOT/deploy-failure/generated/active.sha256" ]] \
+  || fail_test "failed deployment must not retain an old active hash"
+bash "$TEST_ROOT/mock-deploy.sh" "$SOURCE_ROOT" "$TEST_ROOT/deploy-success" success \
+  >"$TEST_ROOT/deploy-success/output" 2>&1 || fail_test "ready deployment should succeed"
+grep -q 'Gateway is ready' "$TEST_ROOT/deploy-success/output" || fail_test "ready deployment should report readiness"
+[[ -s "$TEST_ROOT/deploy-success/generated/active.sha256" ]] || fail_test "ready deployment should save its active hash"
+
+bash -c '
+  source "$1/scripts/app-gateway-ops.sh"
+  CFG[APP_GATEWAY_LISTEN_IP]=127.0.0.1
+  CFG[APP_GATEWAY_LISTEN_PORT]=443
+  DOCKER_CMD=(mock_docker)
+  mock_docker() { printf "1\n"; }
+  if wait_gateway_ready 127.0.0.1 443; then exit 1; fi
+  ss() { printf "LISTEN 0 128 127.0.0.1:443 0.0.0.0:*\n"; }
+  container_running() { return 0; }
+  gateway_owns_listener() { return 1; }
+  if gateway_port_available; then exit 1; fi
+' _ "$SOURCE_ROOT" || fail_test "restart loops and listeners owned by other processes must be rejected"
+
+cat > "$TEST_ROOT/mock-rollback.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$1/scripts/app-gateway-ops.sh"
+TEST_DATA="$2"
+TEST_OUTCOME="$3"
+CONFIG_FILE="$TEST_DATA/gateway.env"
+GENERATED_DIR="$TEST_DATA/generated"
+GENERATED_CADDYFILE="$GENERATED_DIR/Caddyfile"
+run_compose() { printf '%s\n' "$*" >> "$TEST_DATA/compose.log"; }
+wait_gateway_ready() { [[ "$1:$2" == "127.0.0.1:8443" && "$TEST_OUTCOME" == success ]]; }
+restore_snapshot "$TEST_DATA/snapshot"
+EOF
+for outcome in success failure; do
+  mkdir -p "$TEST_ROOT/rollback-$outcome/snapshot"
+  printf 'true\n' > "$TEST_ROOT/rollback-$outcome/snapshot/was-running"
+  printf 'APP_GATEWAY_LISTEN_PORT=443\n' > "$TEST_ROOT/rollback-$outcome/snapshot/gateway.env"
+  printf 'tcp/127.0.0.1:8443 {\n}\n' > "$TEST_ROOT/rollback-$outcome/snapshot/Caddyfile"
+done
+bash "$TEST_ROOT/mock-rollback.sh" "$SOURCE_ROOT" "$TEST_ROOT/rollback-success" success \
+  >/dev/null 2>&1 || fail_test "rollback should verify the saved active listener, not the desired port"
+if bash "$TEST_ROOT/mock-rollback.sh" "$SOURCE_ROOT" "$TEST_ROOT/rollback-failure" failure \
+  >/dev/null 2>&1; then
+  fail_test "rollback must fail when the restored listener is not ready"
+fi
+grep -Fxq 'stop app-gateway' "$TEST_ROOT/rollback-failure/compose.log" \
+  || fail_test "failed rollback must stop the gateway restart loop"
+
 DOCKER_HOST= DOCKER_CONTEXT= MOCK_DOCKER_MODE=gateway-test gateway test >/dev/null \
   || fail_test "gateway TLS probes should succeed with mocked services"
 grep -Fxq 'https://robin.internal-apps.aws.internal.bloomingcolor.com/ask' "$MOCK_CURL_LOG" \

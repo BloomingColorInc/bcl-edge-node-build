@@ -226,7 +226,9 @@ Portainer, UFW, and other existing edge services.
    To run from automation, use `deploy --yes`. The command does not build, uses only the isolated Compose project
    and `--no-deps`, checks the listener before starting, validates the candidate Caddy config, and creates a
    gateway-scoped rollback snapshot. It force-recreates only the gateway service so a new bind-mounted config is
-   loaded; active gateway sessions will be interrupted. It never uses `edge-node` Compose or `--remove-orphans`.
+   loaded; active gateway sessions will be interrupted. It waits for Caddy to own the configured listener with the
+   expected effective capabilities, and stops a failed or restarting gateway instead of reporting success. It never
+   uses `edge-node` Compose or `--remove-orphans`. Review and approve the UID-0 tradeoff below before deployment.
 6. From a test client that can reach the edge node, verify passthrough with a certificate-validating client:
 
    ```bash
@@ -255,9 +257,124 @@ Portainer, UFW, and other existing edge services.
 8. No local DNS or DHCP change is part of gateway deployment. Keep the approved existing URL, and only proceed with
    firewall DNS changes after gateway and clientless tests pass and DNS/DHCP owners authorize the change.
 
+### Privileged listener and `bind: permission denied`
+
+The host `net.ipv4.ip_unprivileged_port_start` normally equals `1024`, so port `8443` does not need
+`NET_BIND_SERVICE`, while port `443` does. The original image starts as non-root `caddy`; Docker's configured
+`cap_add` can place that capability only in the non-root process's bounding set, not in its effective or permitted
+sets. The pinned image replaces the base Caddy binary with a custom binary. Even if that binary has a file
+capability, `no-new-privileges` prevents it from acquiring a capability that the process did not already possess.
+The separately built pinned test image had no file capability on `/usr/bin/caddy`; inspect the deployed image if its
+provenance differs.
+The deployment evidence shows a privileged-bind permission failure; verify the precise process capability sets on
+the target rather than assuming all Docker and OCI runtime versions behave identically.
+
+The Compose service explicitly uses UID/GID `0:0`, drops `ALL`, adds only `NET_BIND_SERVICE`, and keeps
+`no-new-privileges`. This avoids a privileged launcher and works with the restricted runtime tested in development.
+It preserves the read-only root filesystem, read-only configuration, host networking, resource limits, and existing
+mounts. UID 0 increases residual risk versus a properly functioning non-root process, including file ownership and
+other UID-based access checks; it is not equivalent to unrestricted root, but requires explicit security/operator
+approval before production deployment. Do not add `NET_ADMIN`, `SYS_ADMIN`, or privileged mode, and do not change
+the host sysctl. With host networking, the single capability applies within the host network namespace.
+
+An image rebuild is **not** required for this Compose-only change when the pinned gateway image is already present;
+recreate only the gateway container. An image build is required if the approved pinned image is absent or its
+Dockerfile changed. Switching between 8443 and 443 requires a configuration change and deployment, not a rebuild.
+Preflight checks the host threshold, local address, listener availability, and normalized Compose settings; these
+static checks alone do not prove a successful bind. Deployment additionally checks the running Caddy process and
+its actual listener. The isolated development test `tests/test-app-gateway-privileged.sh --yes` requires an
+explicit test-image name in `APP_GATEWAY_TEST_IMAGE`; it enforces threshold 1024 in a separate container network
+namespace and does not bind host port 443.
+
+### Lombard TCP/443 acceptance and targeted recovery
+
+After operator approval, run from the repository on `bcl-edge-lom-01`. Review the repository update through your
+normal Git workflow; do not overwrite local edits. Record the path of a known-good prechange snapshot (including
+its `was-running`, `gateway.env`, `Caddyfile`, and image tag) for rollback; snapshots restore gateway files and
+image tags, **not** repository/Compose revisions. Capture a baseline before changing anything:
+
+```bash
+git status --short
+git fetch
+git --no-pager log --oneline HEAD..@{u}
+git --no-pager diff HEAD...@{u} -- docker-compose.app-gateway.yml scripts/app-gateway-ops.sh README.md RUNBOOKS.md tests/
+```
+
+After reviewing the complete update and resolving any local changes through your normal workflow:
+
+```bash
+git pull --ff-only
+git --no-pager log -1 --oneline
+git --no-pager diff -- docker-compose.app-gateway.yml scripts/app-gateway-ops.sh
+bash scripts/edge-node-ops.sh app-gateway status
+bash scripts/edge-node-ops.sh app-gateway baseline
+```
+
+Confirm the site is LOM, listener IP is `192.9.200.249`, upstream is `100.115.206.224:443`, and application
+selection and firewall source scope are approved. Preserve the existing mode-600 site configuration backup using
+the CLI `set-port` action; its output gives the backup path. If already set to 443, it still saves a backup:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway set-port 443
+bash scripts/edge-node-ops.sh app-gateway validate
+bash scripts/edge-node-ops.sh app-gateway preflight
+```
+
+Stop on failed validation/preflight. Preflight cannot prove that the process will bind. If the pinned image is
+absent or its Dockerfile changed, explicitly run `bash scripts/edge-node-ops.sh app-gateway build` during an
+approved build window, then rerun `validate`. Otherwise no rebuild is needed. Deploy only the gateway and record
+the snapshot path printed by deployment:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway deploy
+bash scripts/edge-node-ops.sh app-gateway status
+bash scripts/edge-node-ops.sh app-gateway test
+sudo -A docker ps --filter name=bcl-app-gateway
+sudo -A docker logs --tail 50 bcl-app-gateway
+sudo -A ss -lntp 'sport = :443'
+sudo -A docker exec bcl-app-gateway cat /proc/1/status
+```
+
+Verify the listener is `192.9.200.249:443`; `Uid` is 0, `CapPrm`, `CapEff`, and `CapBnd` are each
+`0000000000000400`, `CapInh` and `CapAmb` are zero, and `NoNewPrivs` is 1. Bit `0x400` is
+`CAP_NET_BIND_SERVICE`; no `NET_ADMIN` or `SYS_ADMIN` capability should be present. Docker's `CapAdd` inspection
+alone is not evidence that the Caddy process can bind. Confirm TCP/443 readiness and test from a Windows LAN
+client without NetBird:
+
+```powershell
+Test-NetConnection 192.9.200.249 -Port 443
+curl.exe -v --noproxy "*" `
+  --connect-timeout 5 `
+  --max-time 20 `
+  --resolve "ai-gateway.internal-apps.aws.internal.bloomingcolor.com:443:192.9.200.249" `
+  "https://ai-gateway.internal-apps.aws.internal.bloomingcolor.com/"
+```
+
+Do not disable TLS verification. Run `bash scripts/edge-node-ops.sh app-gateway verify` against the saved baseline
+and check ordinary LAN, public DNS, Internet, NetBird, LibreNMS, and management services. If binding succeeds but
+the client cannot connect, inspect existing host firewall rules and seek approval for a narrowly scoped change;
+deployment and preflight do not modify firewall rules.
+
+If startup fails, deployment prints the last gateway logs, stops the failed container, and leaves its snapshot for
+review. If stopping fails, stop it manually with `bash scripts/edge-node-ops.sh app-gateway stop`. To restore a
+specific known-good snapshot (replace the placeholder with the recorded path under `app-gateway/backups`):
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway rollback /absolute/path/to/app-gateway/backups/prechange-SNAPSHOT
+bash scripts/edge-node-ops.sh app-gateway status
+```
+
+Rollback restores the snapshot's configuration and image; it starts the gateway only if the snapshot recorded it
+as running, and checks readiness. Snapshot `gateway.env` records the desired configuration at snapshot time, which
+can differ from the saved active Caddyfile. Review both before choosing a snapshot. To return to the 8443 pilot
+instead, explicitly set port 8443 and deploy after approval. Review any code/Compose rollback separately: snapshots
+do not preserve Compose settings. Apply this same capability review and isolated 8443-to-443 sequence at Louisville,
+using listener `10.130.10.101` and the same fixed upstream.
+
 ### Host firewall and NetBird prerequisites
 
-The helper never modifies the host firewall or NetBird. Review actual UFW and underlying firewall state. If UFW is
+Preflight and deployment do not modify the host firewall or NetBird. The separate `allow-ports` action can change
+UFW only when explicitly selected and confirmed. Review actual UFW and underlying firewall state. If UFW is
 already enabled, an example narrowly scoped inbound rule (not an instruction to apply without approval) is:
 
 ```bash

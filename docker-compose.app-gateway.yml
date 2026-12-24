@@ -6,6 +6,7 @@ services:
       dockerfile: Dockerfile.caddy
     image: bcl-app-gateway:local
     container_name: bcl-app-gateway
+    user: "0:0"
     network_mode: host
     restart: unless-stopped
     read_only: true

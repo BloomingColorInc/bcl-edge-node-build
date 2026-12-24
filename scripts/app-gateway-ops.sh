@@ -542,7 +542,8 @@ gateway_port_available() {
     read -r state recv send local_address peer rest <<< "$line"
     case "$local_address" in
       "${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}")
-        [[ "$gateway_is_running" == "true" ]] || return 1
+        [[ "$gateway_is_running" == "true" ]] \
+          && gateway_owns_listener "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}" || return 1
         ;;
       "0.0.0.0:${CFG[APP_GATEWAY_LISTEN_PORT]}"|"*:${CFG[APP_GATEWAY_LISTEN_PORT]}"|\
         "[::]:${CFG[APP_GATEWAY_LISTEN_PORT]}"|":::${CFG[APP_GATEWAY_LISTEN_PORT]}")
@@ -567,7 +568,7 @@ check_result() {
 }
 
 preflight() {
-  local failures=0 warnings=0 route=""
+  local failures=0 warnings=0 route="" threshold compose_config
   validate_config || return 1
   if ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/"; then
     check_result PASS "Listener address is assigned to this host."
@@ -577,10 +578,14 @@ preflight() {
   fi
   if try_prepare_docker && "${DOCKER_CMD[@]}" compose version >/dev/null 2>&1; then
     check_result PASS "Local Docker daemon and Compose plugin are available ($DOCKER_ENDPOINT)."
-    if run_compose config >/dev/null 2>&1; then
+    if compose_config="$(run_compose config --format json)" && command_exists jq \
+      && jq -e '.services["app-gateway"] |
+        .user == "0:0" and .network_mode == "host" and .read_only == true and
+        .cap_drop == ["ALL"] and .cap_add == ["NET_BIND_SERVICE"] and
+        (.security_opt | index("no-new-privileges:true") != null)' <<< "$compose_config" >/dev/null; then
       check_result PASS "Isolated gateway Compose configuration is valid."
     else
-      check_result FAIL "Gateway Compose configuration failed validation."
+      check_result FAIL "Gateway Compose configuration or required security settings could not be validated (jq required)."
       ((failures += 1))
     fi
   else
@@ -597,6 +602,23 @@ preflight() {
   else
     check_result FAIL "ss is unavailable; listener safety cannot be checked."
     ((failures += 1))
+  fi
+  if [[ -r /proc/sys/net/ipv4/ip_unprivileged_port_start ]]; then
+    threshold="$(</proc/sys/net/ipv4/ip_unprivileged_port_start)"
+    if [[ "$threshold" =~ ^[0-9]+$ ]]; then
+      if ((10#${CFG[APP_GATEWAY_LISTEN_PORT]} < threshold)); then
+        check_result INFO "TCP/${CFG[APP_GATEWAY_LISTEN_PORT]} requires privileged-port binding (threshold $threshold)."
+        check_result INFO "Compose uses UID 0 with only NET_BIND_SERVICE; actual capabilities and listener are checked on deployment."
+      else
+        check_result INFO "TCP/${CFG[APP_GATEWAY_LISTEN_PORT]} is not privileged at host threshold $threshold."
+      fi
+    else
+      check_result WARN "Host privileged-port threshold is invalid; binding requirements are unknown."
+      ((warnings += 1))
+    fi
+  else
+    check_result WARN "Host privileged-port threshold is unavailable; binding requirements are unknown."
+    ((warnings += 1))
   fi
   if command_exists systemctl && [[ "$(systemctl is-active netbird 2>/dev/null || true)" == "active" ]] \
     && command_exists netbird && netbird status --detail >/dev/null 2>&1; then
@@ -752,7 +774,7 @@ gateway_snapshot() {
 }
 
 restore_snapshot() {
-  local snapshot="$1" image_id=""
+  local snapshot="$1" image_id="" listener listener_ip listener_port
   if [[ -f "$snapshot/gateway.env" ]]; then
     cp "$snapshot/gateway.env" "$CONFIG_FILE.restore"
     chmod 600 "$CONFIG_FILE.restore"
@@ -776,10 +798,21 @@ restore_snapshot() {
     "${DOCKER_CMD[@]}" image tag "$image_id" "$IMAGE_NAME" || die "Could not restore the previous image tag"
   fi
   if [[ "$(<"$snapshot/was-running")" == "true" ]]; then
-    run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME"
-    say "Previous gateway configuration and image were restored and started."
+    listener="$(awk '$1 ~ /^tcp\// && $2 == "{" { sub(/^tcp\//, "", $1); print $1 }' "$GENERATED_CADDYFILE")"
+    listener_ip="${listener%:*}"
+    listener_port="${listener##*:}"
+    ipv4_valid "$listener_ip" && port_valid "$listener_port" \
+      || die "Snapshot listener could not be determined; gateway was not restarted"
+    if ! run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME" \
+      || ! wait_gateway_ready "$listener_ip" "$listener_port"; then
+      warn "Snapshot gateway failed readiness; recent gateway logs follow."
+      run_compose logs --tail 50 "$SERVICE_NAME" >&2 || warn "Could not read gateway logs."
+      run_compose stop "$SERVICE_NAME" || warn "Could not stop the failed gateway container; stop it manually."
+      die "Snapshot was restored but the gateway did not become ready"
+    fi
+    say "Previous gateway configuration and image were restored and are ready at $listener."
   else
-    run_compose stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+    run_compose stop "$SERVICE_NAME" || die "Could not stop the gateway after restoring the snapshot"
     say "Previous gateway configuration and image were restored; service remains stopped."
   fi
 }
@@ -787,6 +820,58 @@ restore_snapshot() {
 check_local_listener_address() {
   ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/" \
     || die "Listener address ${CFG[APP_GATEWAY_LISTEN_IP]} is not assigned to this host"
+}
+
+gateway_owns_listener() {
+  local listener_ip="$1" listener_port="$2" endpoint ip1 ip2 ip3 ip4 port_hex
+  IFS=. read -r ip1 ip2 ip3 ip4 <<< "$listener_ip"
+  printf -v port_hex '%04X' "$listener_port"
+  printf -v endpoint '%02X%02X%02X%02X:%s' "$ip4" "$ip3" "$ip2" "$ip1" "$port_hex"
+  "${DOCKER_CMD[@]}" exec "$CONTAINER_NAME" /bin/sh -c '
+    inodes=$(awk -v endpoint="$1" '"'"'$2 == endpoint && $4 == "0A" { print $10 }'"'"' /proc/1/net/tcp) || exit 1
+    for fd in /proc/1/fd/*; do
+      target=$(readlink "$fd") || continue
+      for inode in $inodes; do
+        [ "$target" = "socket:[$inode]" ] && exit 0
+      done
+    done
+    exit 1
+  ' _ "$endpoint"
+}
+
+gateway_runtime_ready() {
+  local listener_ip="$1" listener_port="$2" status
+  status="$("${DOCKER_CMD[@]}" exec "$CONTAINER_NAME" cat /proc/1/status)" || return 1
+  awk '
+    $1 == "Uid:" { uid = $2; euid = $3 }
+    $1 == "CapInh:" { inh = $2 }
+    $1 == "CapEff:" { eff = $2 }
+    $1 == "CapPrm:" { prm = $2 }
+    $1 == "CapBnd:" { bnd = $2 }
+    $1 == "CapAmb:" { amb = $2 }
+    $1 == "NoNewPrivs:" { nnp = $2 }
+    END {
+      exit !(uid == "0" && euid == "0" && eff == "0000000000000400" &&
+        prm == eff && bnd == eff && inh == "0000000000000000" &&
+        amb == inh && nnp == "1")
+    }
+  ' <<< "$status" || return 1
+  gateway_owns_listener "$listener_ip" "$listener_port"
+}
+
+wait_gateway_ready() {
+  local listener_ip="$1" listener_port="$2" attempt restarts
+  for ((attempt = 0; attempt < 15; attempt++)); do
+    restarts="$("${DOCKER_CMD[@]}" inspect --format '{{.RestartCount}}' "$CONTAINER_NAME" 2>/dev/null)" || return 1
+    [[ "$restarts" == "0" ]] || return 1
+    if container_running && gateway_runtime_ready "$listener_ip" "$listener_port"; then
+      sleep 1
+      [[ "$("${DOCKER_CMD[@]}" inspect --format '{{.RestartCount}}' "$CONTAINER_NAME" 2>/dev/null)" == "0" ]] \
+        && container_running && gateway_runtime_ready "$listener_ip" "$listener_port" && return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 cmd_build() {
@@ -802,7 +887,7 @@ cmd_build() {
 cmd_deploy() {
   validate_config
   local -a args=("$@")
-  confirm_action "Deploy the isolated gateway for ${CFG[APP_GATEWAY_SITE_CODE]}?" "${args[@]}"
+  confirm_action "Deploy the isolated gateway for ${CFG[APP_GATEWAY_SITE_CODE]} as UID 0 with only NET_BIND_SERVICE?" "${args[@]}"
   [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" ]] || die "Gateway is disabled; explicitly run enable-gateway first"
   [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "No application hostnames are enabled"
   prepare_docker
@@ -819,14 +904,19 @@ cmd_deploy() {
   mv "$candidate" "$GENERATED_CADDYFILE"
   TEMP_CANDIDATE=""
   chmod 644 "$GENERATED_CADDYFILE"
-  if ! run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME" || ! container_running; then
-    warn "Gateway activation failed; restoring the previous gateway-only snapshot."
-    restore_snapshot "$SNAPSHOT_DIR"
-    die "Gateway deployment failed"
+  rm -f "$GENERATED_DIR/active.sha256"
+  if ! run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME" \
+    || ! wait_gateway_ready "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}"; then
+    warn "Gateway activation failed or did not become ready; recent gateway logs follow."
+    run_compose logs --tail 50 "$SERVICE_NAME" >&2 || warn "Could not read gateway logs."
+    if ! run_compose stop "$SERVICE_NAME"; then
+      warn "Could not stop the failed gateway container; stop it manually."
+    fi
+    die "Gateway deployment failed. Gateway-only snapshot: $SNAPSHOT_DIR"
   fi
   sha256sum "$GENERATED_CADDYFILE" | cut -d ' ' -f 1 > "$GENERATED_DIR/active.sha256"
   chmod 600 "$GENERATED_DIR/active.sha256"
-  say "Gateway is running in Compose project $PROJECT_NAME."
+  say "Gateway is ready at ${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]} in Compose project $PROJECT_NAME."
 }
 
 cmd_restart() {
@@ -881,10 +971,43 @@ cmd_status() {
     say "Container state: unknown (Docker daemon unavailable)"
     return 0
   fi
-  local status image image_id active_hash desired_hash candidate
+  local status image image_id active_hash desired_hash candidate runtime_info restart_count process_status listener listener_ip listener_port
   status="$("${DOCKER_CMD[@]}" inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)"
   [[ -n "$status" ]] || status="not created"
   say "Container state: $status"
+  if [[ "$status" != "not created" ]]; then
+    runtime_info="$("${DOCKER_CMD[@]}" inspect --format 'user={{.Config.User}} cap-add={{json .HostConfig.CapAdd}} cap-drop={{json .HostConfig.CapDrop}} security={{json .HostConfig.SecurityOpt}}' "$CONTAINER_NAME")" \
+      || die "Could not inspect gateway runtime security configuration"
+    restart_count="$("${DOCKER_CMD[@]}" inspect --format '{{.RestartCount}}' "$CONTAINER_NAME")" \
+      || die "Could not inspect gateway restart count"
+    say "Runtime configuration: $runtime_info"
+    say "Restart count: $restart_count"
+    if [[ "$status" == "running" ]]; then
+      process_status="$("${DOCKER_CMD[@]}" exec "$CONTAINER_NAME" cat /proc/1/status)" \
+        || die "Could not inspect Caddy process capabilities"
+      printf '%s\n' "$process_status" | grep -E '^(Uid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):'
+      if [[ -f "$GENERATED_CADDYFILE" ]]; then
+        listener="$(awk '$1 ~ /^tcp\// && $2 == "{" { sub(/^tcp\//, "", $1); print $1 }' "$GENERATED_CADDYFILE")"
+        listener_ip="${listener%:*}"
+        listener_port="${listener##*:}"
+        if ipv4_valid "$listener_ip" && port_valid "$listener_port" \
+          && gateway_owns_listener "$listener_ip" "$listener_port"; then
+          say "Active Caddy listener: $listener"
+        else
+          say "Active Caddy listener: not observed"
+        fi
+      fi
+      if gateway_runtime_ready "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}"; then
+        say "Desired listener readiness: ready"
+      else
+        say "Desired listener readiness: not ready (listener may differ from desired configuration)"
+      fi
+    else
+      say "Desired listener readiness: not ready"
+      say "Recent gateway logs:"
+      run_compose logs --tail 10 "$SERVICE_NAME" || warn "Could not read gateway logs."
+    fi
+  fi
   if [[ "$status" == "running" && -f "$GENERATED_CADDYFILE" \
     && -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]]; then
     active_hash="$(cat "$GENERATED_DIR/active.sha256" 2>/dev/null || true)"
@@ -1267,4 +1390,6 @@ main() {
   esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
