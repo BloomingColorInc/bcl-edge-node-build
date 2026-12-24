@@ -642,7 +642,7 @@ general bootstrap or repair mode as part of gateway deployment.
 
 A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
 traffic history. It runs in its own `edge-app-gateway-dashboard` Compose project, uses a local password and
-certificate, and does not change or restart the gateway. The dark theme is the default; the light/dark switch
+certificate, and normally does not change or restart the gateway. The dark theme is the default; the light/dark switch
 remembers the preference in the browser. Optional connection logging displays recent client endpoints, SNI
 hostnames, and route outcomes in the authenticated dashboard. It is disabled by default and requires explicit
 gateway and dashboard redeployment; see the [connection logging runbook](RUNBOOKS.md#optional-connection-logging).
@@ -657,8 +657,10 @@ deploy/redeploy, start, stop, restart, logs, and removal. The deployment wizard 
 dashboard hostname, unprivileged HTTPS port, bind addresses, credentials, and certificate; it asks for confirmation
 before saving and recreating containers. DNS, client certificate trust, NetBird policy, and any firewall rules must
 be arranged separately. See the [dashboard runbook](RUNBOOKS.md#optional-gateway-monitoring-dashboard) for
-prerequisites, client trust, security considerations, and isolated lifecycle commands. Nothing is deployed
-automatically.
+prerequisites, client trust, security considerations, and isolated lifecycle commands. The wizard can optionally
+enable connection logging; dashboard menu item 10 provides the same guided setup for an existing dashboard.
+Either path requires confirmation and builds and redeploys the gateway, briefly interrupting connections. Without
+that selection, dashboard deployment remains separate.
 
 The following screenshots use **illustrative sample data**, not live gateway metrics:
 

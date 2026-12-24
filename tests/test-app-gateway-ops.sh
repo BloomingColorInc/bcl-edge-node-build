@@ -147,6 +147,28 @@ gateway set-port 8443 --yes >/dev/null
 grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=true' "$TEST_ROOT/app-gateway/gateway.env" || fail_test "config updates must preserve audit settings"
 sed -i 's/^APP_GATEWAY_AUDIT_ENABLED=true$/APP_GATEWAY_AUDIT_ENABLED=false/' "$TEST_ROOT/app-gateway/gateway.env"
 if gateway render | grep -q 'gateway_audit'; then fail_test "disabled audit must preserve the original route"; fi
+if [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]; then
+  cp "$TEST_ROOT/app-gateway/gateway.env" "$TEST_ROOT/config.before-audit"
+  if gateway enable-audit --uid "$(id -u)" --gid "$(id -g)" >/dev/null 2>&1; then
+    fail_test "audit configuration must require confirmation"
+  fi
+  cmp -s "$TEST_ROOT/config.before-audit" "$TEST_ROOT/app-gateway/gateway.env" || fail_test "unconfirmed audit changed configuration"
+  if gateway enable-audit --uid 0 --gid "$(id -g)" --yes >/dev/null 2>&1; then
+    fail_test "audit must reject root identity"
+  fi
+  mkdir -p "$TEST_ROOT/app-gateway/audit-private"
+  chmod 755 "$TEST_ROOT/app-gateway/audit-private"
+  if gateway enable-audit --uid "$(id -u)" --gid "$(id -g)" --yes >/dev/null 2>&1; then
+    fail_test "audit must reject unsafe existing directories"
+  fi
+  cmp -s "$TEST_ROOT/config.before-audit" "$TEST_ROOT/app-gateway/gateway.env" || fail_test "unsafe audit directory changed configuration"
+  rmdir "$TEST_ROOT/app-gateway/audit-private"
+  gateway enable-audit --uid "$(id -u)" --gid "$(id -g)" --yes >/dev/null
+  grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=true' "$TEST_ROOT/app-gateway/gateway.env" || fail_test "audit configuration not enabled"
+  grep -Fxq "APP_GATEWAY_AUDIT_UID=$(id -u)" "$TEST_ROOT/app-gateway/gateway.env" || fail_test "audit UID not saved"
+  grep -Fxq "APP_GATEWAY_AUDIT_GID=$(id -g)" "$TEST_ROOT/app-gateway/gateway.env" || fail_test "audit GID not saved"
+  cp "$TEST_ROOT/config.before-audit" "$TEST_ROOT/app-gateway/gateway.env"
+fi
 
 jq -n '{
   admin:{disabled:true},

@@ -516,8 +516,10 @@ the target node and with the relevant infrastructure owners.
 
 ## Optional gateway monitoring dashboard
 
-The dashboard is a separate Compose project and is **not deployed by default**. It does not configure or restart the
-gateway, NetBird, DNS, or the firewall and does not mount the Docker socket. It binds HTTPS to explicitly selected
+The dashboard is a separate Compose project and is **not deployed by default**. Normal dashboard operations do not
+configure or restart the gateway, NetBird, DNS, or the firewall, and the dashboard does not mount the Docker socket.
+The optional guided connection logging setup is an exception: with confirmation, it configures and redeploys the
+gateway and collector as well as the dashboard. The dashboard binds HTTPS to explicitly selected
 host IPv4 addresses on an unprivileged port. The backend has no TCP listener: a private Unix socket connects it to
 the authenticated Caddy proxy. Both containers run as the specified non-root host UID/GID, with capabilities
 dropped, read-only root filesystems, and resource limits. They use host networking so metrics can see the host's
@@ -547,9 +549,13 @@ Run the CLI as the dedicated non-root dashboard owner, choose **Gateway Monitori
 4. Keeps an existing certificate matching the selected hostname unless replacement is requested. Otherwise it
    creates a self-signed certificate locally. OpenSSL may print key-generation progress. A new certificate must be
    trusted by authorized clients.
-5. Shows the selected endpoints and asks for confirmation before generating or changing files or starting
+5. Offers to enable gateway connection logging if it is not already enabled. This is opt-in; leaving it disabled
+   preserves the dashboard-only workflow. Enabling it requires an enabled gateway and the dashboard owner's
+   non-root UID and primary GID, builds the gateway and collector, and interrupts gateway connections on redeploy.
+6. Shows the selected endpoints and asks for confirmation before generating or changing files or starting
    containers. It validates the generated Caddy configuration and certificate, saves protected backups under
-   `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers.
+   `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers. If logging
+   was selected, it also preflights, configures, builds, validates, and deploys the gateway and collector first.
 
 The wizard prints the certificate's SHA-256 fingerprint and its path. Securely distribute **only** `cert.pem` to
 authorized clients, verify its fingerprint through an independent channel, and install it in the appropriate
@@ -560,7 +566,9 @@ requires clients to trust the new certificate. Plan renewal before the certifica
 If deployment fails after the configuration is saved, the files remain in place and the CLI reports the backup
 location. Inspect dashboard status and logs; restore the needed files from that protected backup and explicitly
 redeploy if necessary. A failed Compose deployment can leave dashboard containers in a partial state; it does not
-roll back automatically.
+roll back automatically. If logging setup fails, gateway configuration or images may also have changed; check the
+reported gateway backup and status. If the gateway was already redeployed, logging may be active even if dashboard
+deployment failed. Do not assume either project was rolled back.
 
 ### Manual preparation (optional)
 
@@ -695,6 +703,27 @@ Logs include client IP addresses and ports, timestamps, requested SNI hostnames,
 include HTTP requests, URLs, credentials, or decrypted TLS contents. A source may represent an upstream proxy or
 NAT rather than an individual device. Restrict dashboard access, host access, and backups according to your
 organization's privacy and retention policy; the local files are not encrypted by this feature.
+
+#### Guided setup
+
+With an enabled gateway and configured dashboard, run as the dashboard's dedicated non-root owner:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard menu
+```
+
+Choose **10) Enable gateway connection logging**. The action checks the dashboard identity, asks for confirmation,
+preflights the gateway, saves a gateway configuration backup if settings change, builds the gateway and collector,
+validates the gateway, and redeploys the gateway and dashboard. It does not change firewall, DNS, or NetBird settings.
+Gateway connections are interrupted and dashboard history is reset. A failure stops subsequent steps but does not
+automatically roll back earlier changes; review the reported backups and service state.
+
+The interactive dashboard deploy/redeploy wizard also offers to enable logging, including when keeping existing
+dashboard settings. If logging is already enabled, it remains enabled; declining the offer does not disable it.
+`deploy --yes` skips the wizard and does not opt in. Direct dashboard commands bypass the legacy main menu's
+repository `.env` synchronization.
+
+#### Manual setup
 
 1. Configure the dashboard first. As its dedicated non-root owner, obtain the `DASHBOARD_UID` and `DASHBOARD_GID`
    from `app-gateway/dashboard.env`. Edit `app-gateway/gateway.env` and add or change these entries to match:

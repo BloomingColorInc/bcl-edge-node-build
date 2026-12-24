@@ -45,6 +45,7 @@ Configuration:
   enable-gateway                      Explicitly enable gateway deployment
   disable-gateway                     Stop the service and disable deployment
   set-port PORT                       Change the listener port
+  enable-audit --uid UID --gid GID    Enable connection logging in configuration
   render                              Print the validated Caddyfile candidate
   validate                            Validate local settings and built image
 
@@ -321,6 +322,46 @@ update_config_value() {
   validate_config_values
   backup_config
   write_config
+}
+
+cmd_enable_audit() {
+  local uid="" gid=""
+  local -a options=()
+  while (($#)); do
+    case "$1" in
+      --uid) (($# >= 2)) || die "--uid requires a numeric UID"; uid="$2"; shift 2 ;;
+      --gid) (($# >= 2)) || die "--gid requires a numeric GID"; gid="$2"; shift 2 ;;
+      --yes) options+=(--yes); shift ;;
+      *) die "Unknown enable-audit option: $1" ;;
+    esac
+  done
+  [[ "$uid" =~ ^[1-9][0-9]{0,8}$ && "$gid" =~ ^[1-9][0-9]{0,8}$ ]] \
+    || die "Audit UID and GID must be non-root numeric IDs"
+  [[ "$(id -u)" == "$uid" && "$(id -g)" == "$gid" ]] \
+    || die "Run as the configured audit owner with the matching primary group"
+  validate_config
+  [[ "${CFG[APP_GATEWAY_ENABLED]}" == true ]] || die "Enable and configure the gateway before enabling connection logging"
+  local path mode root="$APP_GATEWAY_DIR/audit-private"
+  for path in "$root" "$root/socket" "$root/data"; do
+    case "$path" in */socket) mode=710 ;; *) mode=700 ;; esac
+    if [[ -e "$path" || -L "$path" ]]; then
+      [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%g:%a' "$path")" == "$uid:$gid:$mode" ]] \
+        || die "Unsafe audit directory ownership or permissions: $path"
+    fi
+  done
+  confirm_action "Enable connection logging in gateway configuration for UID:GID $uid:$gid?" "${options[@]}"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true && "${CFG[APP_GATEWAY_AUDIT_UID]}" == "$uid" \
+    && "${CFG[APP_GATEWAY_AUDIT_GID]}" == "$gid" ]]; then
+    say "Connection logging is already enabled in gateway configuration."
+    return
+  fi
+  CFG[APP_GATEWAY_AUDIT_ENABLED]=true
+  CFG[APP_GATEWAY_AUDIT_UID]="$uid"
+  CFG[APP_GATEWAY_AUDIT_GID]="$gid"
+  validate_config_values
+  backup_config
+  write_config
+  say "Connection logging is enabled in desired configuration; deploy explicitly to apply it."
 }
 
 cmd_enable_hostname() {
@@ -1456,6 +1497,7 @@ main() {
     enable-gateway) cmd_gateway_enable "$@" ;;
     disable-gateway) cmd_gateway_disable "$@" ;;
     set-port) cmd_set_port "$@" ;;
+    enable-audit) cmd_enable_audit "$@" ;;
     allow-ports) cmd_allow_gateway_ports "$@" ;;
     render) cmd_render ;;
     validate) cmd_validate ;;

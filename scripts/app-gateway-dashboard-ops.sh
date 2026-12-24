@@ -12,6 +12,8 @@ PROJECT_NAME="edge-app-gateway-dashboard"
 CADDY_IMAGE="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 WIZARD_STAGE=""
 WIZARD_BACKUP=""
+WIZARD_ENABLE_AUDIT=false
+AUDIT_GATEWAY_DEPLOYED=false
 declare -a DOCKER_CMD=()
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -34,6 +36,7 @@ Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
   restart                Restart existing dashboard containers
   logs [--follow]        View dashboard logs
   remove                 Remove dashboard containers, preserving files and images
+  enable-logging         Guided gateway connection logging setup
   menu                   Interactive dashboard menu
 
 Interactive deployment offers a configuration wizard. --yes skips the wizard
@@ -106,7 +109,7 @@ check_files() {
   [[ -d "$PRIVATE_DIR/socket" ]] || die "Dashboard socket directory is missing: $PRIVATE_DIR/socket"
   local gateway_env="$REPO_ROOT/app-gateway/gateway.env" audit_data="$REPO_ROOT/app-gateway/audit-private/data"
   local uid gid
-  if gateway_audit_enabled; then
+  if [[ "${1:-}" != skip-audit ]] && gateway_audit_enabled; then
     uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"; gid="$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
     [[ "$uid" =~ ^[1-9][0-9]{0,8}$ && "$gid" =~ ^[1-9][0-9]{0,8}$ ]] \
       || die "Dashboard UID and GID must be non-root numeric IDs"
@@ -204,6 +207,52 @@ assigned_address() {
   ip -o -4 addr show | awk -v address="$1" '{split($4, a, "/"); if (a[1] == address) found=1} END {exit !found}'
 }
 
+prepare_audit_request() {
+  local uid="$1" gid="$2" gateway_env="$REPO_ROOT/app-gateway/gateway.env"
+  [[ "$uid" =~ ^[1-9][0-9]{0,8}$ && "$gid" =~ ^[1-9][0-9]{0,8}$ ]] \
+    || die "Dashboard UID and GID must be non-root numeric IDs"
+  [[ "$(id -u)" == "$uid" && "$(id -g)" == "$gid" ]] \
+    || die "Run as the configured dashboard owner with the matching primary group"
+  [[ -f "$gateway_env" ]] || die "Configure the application gateway before enabling connection logging"
+  [[ "$(config_value "$gateway_env" APP_GATEWAY_ENABLED)" == true ]] \
+    || die "Enable and configure the application gateway before enabling connection logging"
+}
+
+offer_audit() {
+  local uid="$1" gid="$2" gateway_env="$REPO_ROOT/app-gateway/gateway.env"
+  if gateway_audit_enabled; then
+    [[ "$uid" == "$(config_value "$gateway_env" APP_GATEWAY_AUDIT_UID)" && \
+       "$gid" == "$(config_value "$gateway_env" APP_GATEWAY_AUDIT_GID)" ]] \
+      || die "Dashboard and audit collector must use the same non-root UID and GID"
+    printf '%s\n' "Connection logging is already enabled in gateway configuration; it will remain enabled."
+  elif prompt_yes "Enable gateway connection logging as part of this deployment?"; then
+    prepare_audit_request "$uid" "$gid"
+    WIZARD_ENABLE_AUDIT=true
+    printf '%s\n' "Logging records client addresses, SNI hostnames, and route decisions; events are best effort."
+    printf '%s\n' "Building the gateway and collector can consume significant CPU, memory, bandwidth, and disk."
+    printf '%s\n' "Gateway deployment will interrupt active connections."
+  fi
+}
+
+run_audit_gateway_step() {
+  if ! bash "$SCRIPT_DIR/app-gateway-ops.sh" "$@"; then
+    [[ -z "$WIZARD_BACKUP" ]] || printf 'ERROR: Dashboard settings were saved; previous files are in %s\n' "$WIZARD_BACKUP" >&2
+    die "Connection logging setup stopped at '$*'. Gateway configuration or images may have changed; review the printed backup and gateway status before retrying. The dashboard was not redeployed."
+  fi
+}
+
+deploy_audit_gateway() {
+  local uid="$1" gid="$2"
+  run_audit_gateway_step preflight
+  run_audit_gateway_step enable-audit --uid "$uid" --gid "$gid" --yes
+  run_audit_gateway_step build --yes
+  run_audit_gateway_step validate
+  run_audit_gateway_step preflight
+  run_audit_gateway_step deploy --yes
+  AUDIT_GATEWAY_DEPLOYED=true
+  printf '%s\n' "Gateway deployment completed; the dashboard must now be redeployed to display events."
+}
+
 wizard() {
   local old_site="" old_host="" old_port="" old_bind="" old_lan="" old_netbird=""
   local old_user="" old_hash="" gateway_ip gateway_port interface hostname port lan netbird username
@@ -222,7 +271,13 @@ wizard() {
     awk '/^[[:space:]]*https:\/\// || /^[[:space:]]*bind[[:space:]]/ {print "  " $0}' "$caddyfile"
     if ! prompt_yes "Change dashboard settings or credentials?"; then
       printf '%s\n' "Keeping all existing configuration and credentials."
-      confirm_action "Build and recreate only the dashboard containers? This resets dashboard history."
+      uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"; gid="$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
+      offer_audit "$uid" "$gid"
+      if [[ "$WIZARD_ENABLE_AUDIT" == true ]]; then
+        confirm_action "Build and deploy the gateway, collector, and dashboard? This interrupts gateway connections and resets dashboard history."
+      else
+        confirm_action "Build and recreate only the dashboard containers? This resets dashboard history."
+      fi
       return 0
     fi
     printf '%s\n' "Changing settings replaces the Caddyfile; custom directives will not be preserved."
@@ -308,7 +363,12 @@ wizard() {
   else
     printf '%s\n' "Dashboard certificate: keep existing certificate."
   fi
-  confirm_action "Save these settings and build/recreate only the dashboard containers?"
+  offer_audit "$uid" "$gid"
+  if [[ "$WIZARD_ENABLE_AUDIT" == true ]]; then
+    confirm_action "Save these settings and build/deploy the gateway, collector, and dashboard? This interrupts gateway connections."
+  else
+    confirm_action "Save these settings and build/recreate only the dashboard containers?"
+  fi
 
   prepare_docker
   umask 077
@@ -396,20 +456,44 @@ cmd_status() {
 }
 
 cmd_deploy() {
+  WIZARD_ENABLE_AUDIT=false
   if [[ -t 0 && $# -eq 0 ]]; then
     wizard
   else
     confirm_action "Build and recreate only the dashboard containers? This consumes resources and resets dashboard history." "$@"
+  fi
+  if [[ "$WIZARD_ENABLE_AUDIT" == true ]]; then
+    check_files skip-audit
+    deploy_audit_gateway "$(config_value "$CONFIG_FILE" DASHBOARD_UID)" "$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
   fi
   check_files
   prepare_docker
   run_compose config --quiet
   if ! run_compose up -d --build --force-recreate; then
     [[ -z "$WIZARD_BACKUP" ]] || printf 'ERROR: New dashboard configuration remains in place; previous files are in %s\n' "$WIZARD_BACKUP" >&2
+    [[ "$AUDIT_GATEWAY_DEPLOYED" != true ]] || printf '%s\n' "ERROR: The gateway was already redeployed with logging enabled." >&2
     die "Dashboard deployment failed; inspect dashboard status and logs before retrying"
   fi
   printf '%s\n' "Dashboard deployment requested. Check status and verify HTTPS and login from authorized clients."
   run_compose ps --all
+  if [[ "$AUDIT_GATEWAY_DEPLOYED" == true ]]; then
+    printf '%s\n' "Logging is best effort; the gateway can run even if the collector fails. Generate test connections and check the dashboard logging status."
+  fi
+}
+
+cmd_enable_logging() {
+  [[ $# -eq 0 ]] || die "Usage: enable-logging"
+  [[ -t 0 ]] || die "Connection logging setup requires an interactive terminal"
+  check_files skip-audit
+  local uid gid
+  uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"; gid="$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
+  prepare_audit_request "$uid" "$gid"
+  printf '%s\n' "Logging records client addresses, SNI hostnames, and route decisions; events are best effort."
+  printf '%s\n' "Building can consume significant CPU, memory, bandwidth, and disk."
+  printf '%s\n' "This deploys the gateway, collector, and dashboard. Gateway connections will be interrupted."
+  confirm_action "Enable connection logging and recreate the gateway and dashboard?"
+  deploy_audit_gateway "$uid" "$gid"
+  cmd_deploy --yes
 }
 
 cmd_mutate() {
@@ -460,7 +544,8 @@ menu() {
       "$(ui_menu_item 6 "Restart dashboard")" \
       "$(ui_menu_item 7 "View logs")" \
       "$(ui_menu_item 8 "Follow logs")" \
-      "$(ui_menu_item 9 "Remove dashboard containers")"
+      "$(ui_menu_item 9 "Remove dashboard containers")" \
+      "$(ui_menu_item 10 "Enable gateway connection logging")"
     ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
     read -r -p "Select action > " choice
     case "$choice" in
@@ -473,6 +558,7 @@ menu() {
       7) command=(logs) ;;
       8) command=(logs --follow) ;;
       9) command=(remove) ;;
+      10) command=(enable-logging) ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
@@ -493,6 +579,7 @@ main() {
     deploy|redeploy|apply) cmd_deploy "$@" ;;
     start|stop|restart|remove) cmd_mutate "$command" "$@" ;;
     logs) cmd_logs "$@" ;;
+    enable-logging) cmd_enable_logging "$@" ;;
     menu) menu "$@" ;;
     help|-h|--help) usage ;;
     *) usage >&2; die "Unknown command: $command" ;;

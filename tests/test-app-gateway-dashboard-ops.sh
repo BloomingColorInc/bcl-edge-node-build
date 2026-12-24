@@ -111,7 +111,7 @@ if command -v script >/dev/null 2>&1; then
   printf '1\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/menu-output"
   grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/menu-output" || fail "menu dispatches status"
   : > "$MOCK_LOG"
-  printf '3\nn\nn\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/cancel-output" 2>&1
+  printf '3\nn\nn\nn\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/cancel-output" 2>&1
   grep -q 'Cancelled' "$TEST_ROOT/cancel-output" || fail "menu should report cancellation"
   [[ ! -s "$MOCK_LOG" ]] || fail "cancelled menu deployment contacted Docker"
   printf '12\n1\n\nb\nq\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/main-menu-output"
@@ -149,14 +149,14 @@ EOF
     fi
     grep -q 'Passwords do not match' "$TEST_ROOT/mismatch-output" || fail "password mismatch error"
     [[ ! -s "$MOCK_LOG" && ! -e "$TEST_ROOT/app-gateway/dashboard.env" ]] || fail "mismatch must not contact Docker or write config"
-    if printf '127.0.0.1\n443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\nmonitor\ntest-password-123\ntest-password-123\ny\n' \
+    if printf '127.0.0.1\n443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\nmonitor\ntest-password-123\ntest-password-123\nn\ny\n' \
       | MOCK_CADDY_VALIDATE_FAIL=1 timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' deploy" /dev/null > "$TEST_ROOT/invalid-output" 2>&1; then
       fail "wizard must reject failed Caddy validation"
     fi
     [[ ! -e "$TEST_ROOT/app-gateway/dashboard.env" && ! -e "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" ]] || fail "failed validation must not save configuration"
     if grep -Fq 'up -d --build' "$MOCK_LOG"; then fail "failed validation must not deploy"; fi
     : > "$MOCK_LOG"
-    printf '127.0.0.1\n443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\nmonitor\ntest-password-123\ntest-password-123\ny\n' \
+    printf '127.0.0.1\n443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\nmonitor\ntest-password-123\ntest-password-123\nn\ny\n' \
       | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' deploy" /dev/null > "$TEST_ROOT/wizard-output" 2>&1 \
       || { tail -n 25 "$TEST_ROOT/wizard-output"; fail "first deployment wizard"; }
     grep -Fq 'https://dashboard.test:19443 {' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "wizard site"
@@ -170,16 +170,93 @@ EOF
     openssl x509 -in "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" -noout -checkhost dashboard.test | grep -q 'does match certificate' || fail "certificate hostname"
     cp "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" "$TEST_ROOT/original-caddy"
     cp "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" "$TEST_ROOT/original-cert"
-    printf 'n\ny\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/redeploy-output" 2>&1 \
+    printf 'n\nn\ny\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/redeploy-output" 2>&1 \
       || { tail -n 25 "$TEST_ROOT/redeploy-output"; fail "wizard reuse"; }
     cmp -s "$TEST_ROOT/original-caddy" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "redeploy changed existing Caddyfile"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "redeploy rotated certificate"
-    printf 'y\ny\n\n\n\n\n19444\n\n\n\nn\nn\ny\n' \
+    printf 'y\ny\n\n\n\n\n19444\n\n\n\nn\nn\nn\ny\n' \
       | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/edit-output" 2>&1 \
       || { tail -n 25 "$TEST_ROOT/edit-output"; fail "wizard edit"; }
     grep -Fq 'https://dashboard.test:19444 {' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "edited dashboard port"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "edit unexpectedly rotated certificate"
     grep -q 'Previous configuration backup' "$TEST_ROOT/edit-output" || fail "edit reports protected backup"
+
+    export MOCK_GATEWAY_LOG="$TEST_ROOT/gateway.log"
+    cat > "$TEST_ROOT/scripts/app-gateway-ops.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+printf '%s\n' "$*" >> "$MOCK_GATEWAY_LOG"
+[[ "${MOCK_GATEWAY_FAIL:-}" != "$1" ]] || exit 1
+case "$1" in
+  enable-audit)
+    printf 'APP_GATEWAY_ENABLED=true\nAPP_GATEWAY_AUDIT_ENABLED=true\nAPP_GATEWAY_AUDIT_UID=%s\nAPP_GATEWAY_AUDIT_GID=%s\n' \
+      "$3" "$5" > "$root/app-gateway/gateway.env"
+    ;;
+  deploy)
+    mkdir -p "$root/app-gateway/audit-private/data"
+    chmod 700 "$root/app-gateway/audit-private/data"
+    ;;
+esac
+EOF
+    printf 'APP_GATEWAY_ENABLED=true\nAPP_GATEWAY_AUDIT_ENABLED=false\n' > "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    printf '10\nn\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/audit-cancel-output" 2>&1
+    grep -q 'Cancelled' "$TEST_ROOT/audit-cancel-output" || fail "logging menu cancellation"
+    [[ ! -s "$MOCK_GATEWAY_LOG" && ! -s "$MOCK_LOG" ]] || fail "cancelled logging setup ran commands"
+    grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=false' "$TEST_ROOT/app-gateway/gateway.env" || fail "cancelled logging setup changed config"
+
+    if printf 'y\n' | MOCK_GATEWAY_FAIL=preflight timeout 30 script -qec \
+      "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-logging" /dev/null > "$TEST_ROOT/audit-failure-output" 2>&1; then
+      fail "failed gateway preflight must stop logging setup"
+    fi
+    grep -q 'dashboard was not redeployed' "$TEST_ROOT/audit-failure-output" || fail "logging failure must report partial state"
+    [[ ! -s "$MOCK_LOG" ]] || fail "failed preflight must not deploy dashboard"
+    grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=false' "$TEST_ROOT/app-gateway/gateway.env" || fail "failed preflight changed config"
+
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    if printf 'y\n' | MOCK_GATEWAY_FAIL=build timeout 30 script -qec \
+      "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-logging" /dev/null > "$TEST_ROOT/audit-build-failure-output" 2>&1; then
+      fail "failed gateway build must stop logging setup"
+    fi
+    grep -q 'Gateway configuration or images may have changed' "$TEST_ROOT/audit-build-failure-output" || fail "partial setup must be reported"
+    grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=true' "$TEST_ROOT/app-gateway/gateway.env" || fail "test should exercise a saved logging configuration"
+    [[ ! -s "$MOCK_LOG" ]] || fail "failed gateway build must not deploy dashboard"
+
+    printf 'APP_GATEWAY_ENABLED=true\nAPP_GATEWAY_AUDIT_ENABLED=false\n' > "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    printf '10\ny\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/audit-menu-output" 2>&1
+    grep -Fxq "enable-audit --uid $(id -u) --gid $(id -g) --yes" "$MOCK_GATEWAY_LOG" || fail "menu audit identity"
+    grep -Fxq 'build --yes' "$MOCK_GATEWAY_LOG" || fail "menu audit build"
+    grep -Fxq 'deploy --yes' "$MOCK_GATEWAY_LOG" || fail "menu gateway deploy"
+    grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "menu audit dashboard overlay"
+    grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "menu dashboard redeploy"
+    grep -q 'gateway can run even if the collector fails' "$TEST_ROOT/audit-menu-output" || fail "collector failure warning"
+
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    printf 'n\ny\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/audit-existing-output" 2>&1 \
+      || fail "redeploy with logging already enabled"
+    [[ ! -s "$MOCK_GATEWAY_LOG" ]] || fail "existing logging should not restart gateway during dashboard-only redeploy"
+    grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "existing logging overlay"
+
+    printf 'APP_GATEWAY_ENABLED=true\nAPP_GATEWAY_AUDIT_ENABLED=false\n' > "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    printf 'n\ny\ny\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/audit-wizard-output" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/audit-wizard-output"; fail "wizard logging opt-in"; }
+    grep -Fxq "enable-audit --uid $(id -u) --gid $(id -g) --yes" "$MOCK_GATEWAY_LOG" || fail "wizard audit identity"
+    grep -Fxq 'deploy --yes' "$MOCK_GATEWAY_LOG" || fail "wizard gateway deploy"
+    grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "wizard audit dashboard overlay"
+
+    rm -f "$TEST_ROOT/app-gateway/dashboard.env" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" \
+      "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" "$TEST_ROOT/app-gateway/dashboard-private/tls/key.pem"
+    printf 'APP_GATEWAY_ENABLED=true\nAPP_GATEWAY_AUDIT_ENABLED=false\n' > "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
+    printf '127.0.0.1\n443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\nmonitor\ntest-password-123\ntest-password-123\ny\ny\n' \
+      | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' deploy" /dev/null > "$TEST_ROOT/audit-first-wizard-output" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/audit-first-wizard-output"; fail "first wizard logging opt-in"; }
+    grep -Fxq "enable-audit --uid $(id -u) --gid $(id -g) --yes" "$MOCK_GATEWAY_LOG" || fail "first wizard audit identity"
+    grep -Fxq 'deploy --yes' "$MOCK_GATEWAY_LOG" || fail "first wizard gateway deploy"
+    grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "first wizard audit dashboard overlay"
   fi
 fi
 printf 'PASS: dashboard CLI and isolated Compose operations\n'
