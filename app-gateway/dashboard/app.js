@@ -108,6 +108,7 @@ function render(data) {
 }
 
 async function refresh() {
+  byId("footer-year").textContent = new Date().getFullYear();
   try {
     const response = await fetch("/api/metrics", {cache: "no-store"});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);

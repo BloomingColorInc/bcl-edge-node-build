@@ -4,17 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gateway monitor | BloomingEdge</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <img id="brand-logo" src="/logo.svg" alt="Blooming Color">
-    <div><span class="eyebrow">BLOOMINGEDGE</span><strong>Gateway monitor</strong></div>
+    <div><span class="eyebrow">BLOOMINGEDGE</span><strong>Internal Web Application Gateway Monitor</strong></div>
     <span class="readonly">Read-only</span>
     <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Light mode" aria-pressed="false">Light mode: Off</button>
   </header>
-  <main>
+  <main tabindex="0">
     <section class="intro">
       <div><p class="eyebrow">INTERNAL APPS GATEWAY</p><h1>Gateway overview</h1>
       <p>Live listener and network interface observations for this edge node.</p></div>
@@ -41,5 +42,6 @@
     </section>
     <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Interface traffic includes other workloads. TLS passthrough does not expose per-app requests. Metric history is kept in memory and resets when the dashboard restarts; connection events are retained separately when enabled.</p></section>
   </main>
+  <footer class="footer">BloomingEdge · <span id="footer-year"></span> Blooming Color, Inc.</footer>
 </body>
 </html>

@@ -5,6 +5,8 @@ import tempfile
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
@@ -125,36 +127,46 @@ class MetricsTests(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
+                    def request(resource):
+                        with socket.socket(socket.AF_UNIX) as client:
+                            client.connect(str(path))
+                            client.sendall(f"GET {resource} HTTP/1.0\r\n\r\n".encode())
+                            parts = []
+                            while chunk := client.recv(65536):
+                                parts.append(chunk)
+                        return b"".join(parts).split(b"\r\n\r\n", 1)
+
                     with self.assertRaisesRegex(RuntimeError, "already active"):
                         dashboard.prepare_socket(path)
-                    with socket.socket(socket.AF_UNIX) as client:
-                        client.connect(str(path))
-                        client.sendall(b"GET /api/metrics HTTP/1.0\r\n\r\n")
-                        parts = []
-                        while chunk := client.recv(65536):
-                            parts.append(chunk)
-                    headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
+                    headers, body = request("/api/metrics")
                     self.assertIn(b"200 OK", headers)
                     self.assertEqual(json.loads(body)["listener"], "127.0.0.1:8080")
-                    with socket.socket(socket.AF_UNIX) as client:
-                        client.connect(str(path))
-                        client.sendall(b"GET /api/connections HTTP/1.0\r\n\r\n")
-                        parts = []
-                        while chunk := client.recv(65536):
-                            parts.append(chunk)
-                    headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
+                    headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])
-                    with socket.socket(socket.AF_UNIX) as client:
-                        client.connect(str(path))
-                        client.sendall(b"GET /logo-light.svg HTTP/1.0\r\n\r\n")
-                        parts = []
-                        while chunk := client.recv(65536):
-                            parts.append(chunk)
-                    headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
+                    headers, body = request("/logo-light.svg")
                     self.assertIn(b"200 OK", headers)
                     self.assertIn(b"image/svg+xml", headers)
                     self.assertEqual(body, (PATH.parent / "logo-light.svg").read_bytes())
+
+                    class IconLink(HTMLParser):
+                        href = None
+
+                        def handle_starttag(self, tag, attrs):
+                            attrs = dict(attrs)
+                            if tag == "link" and "icon" in attrs.get("rel", "").split():
+                                self.href = attrs.get("href")
+
+                    _, page = request("/")
+                    parser = IconLink()
+                    parser.feed(page.decode())
+                    self.assertIsNotNone(parser.href, "Dashboard must declare a favicon")
+                    headers, body = request(parser.href)
+                    self.assertIn(b"200 OK", headers)
+                    self.assertIn(b"image/svg+xml", headers)
+                    icon = ET.fromstring(body)
+                    self.assertEqual(icon.tag, "{http://www.w3.org/2000/svg}svg")
+                    self.assertGreater(len(list(icon.iter())), 1)
                 finally:
                     server.shutdown()
                     thread.join()
