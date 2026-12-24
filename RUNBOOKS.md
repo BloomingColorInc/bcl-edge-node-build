@@ -656,7 +656,7 @@ the configuration and credentials first. Deploy/redeploy builds and recreates bo
 it can consume build resources and resets in-memory history. `validate` checks required files, example placeholders,
 and Compose syntax, not certificate trust, Caddyfile correctness, bind availability, or client access.
 Status reports container state, not application or HTTPS health.
-The main and dashboard menus also show a brief, read-only summary of dashboard container names and status,
+The dashboard menu also shows a brief, read-only summary of dashboard container names and status,
 including stopped containers. The summary uses the current user's Docker access without prompting for sudo;
 if unavailable, use the dashboard **Status** action for a privileged check.
 The dashboard's Light mode toggle saves the preference locally in that browser; dark mode is the default.

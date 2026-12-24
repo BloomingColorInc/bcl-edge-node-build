@@ -193,7 +193,7 @@ if command -v script >/dev/null 2>&1; then
   grep -q 'Cancelled' "$TEST_ROOT/cancel-output" || fail "menu should report cancellation"
   if grep -Eq '^run |^compose .* (up|rm|start|stop|restart)' "$MOCK_LOG"; then fail "cancelled menu deployment mutated Docker"; fi
   printf 'q\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/main-brief-output"
-  grep -Fq 'dashboard-web: Up 5 minutes' "$TEST_ROOT/main-brief-output" || fail "main menu shows brief status"
+  if grep -Fq 'Gateway Dashboard Containers' "$TEST_ROOT/main-brief-output"; then fail "main menu must not show dashboard status"; fi
   printf '12\n1\n\nb\nq\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/main-menu-output"
   grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/main-menu-output" || fail "main menu opens dashboard"
   printf '20\n1\n\nb\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-ops.sh' menu" /dev/null > "$TEST_ROOT/gateway-menu-output"

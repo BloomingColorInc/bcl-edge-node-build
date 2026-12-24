@@ -1451,7 +1451,6 @@ main_menu() {
     ui_clear
     print_header
     show_node_snapshot_lines
-    bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu-status
     ui_panel "Main Actions" "bright_magenta" \
       "$(ui_menu_item 1 "Run Bootstrap Wizard")" \
       "$(ui_menu_item 2 "LibreNMS Poller Agent")" \
