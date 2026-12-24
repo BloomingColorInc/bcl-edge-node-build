@@ -61,6 +61,7 @@ Operations:
   start                               Alias for deploy
   stop | restart | remove              Target only the gateway service/container
   logs [--follow]                      View bounded gateway logs
+  audit-logs [--follow]                View collector errors and status
   test                                Test approved SNI and rejection behavior
   rollback [SNAPSHOT]                 Restore a saved gateway-only snapshot
   menu                                Interactive gateway menu
@@ -134,7 +135,7 @@ load_config() {
     key="$(trim "${line%%=*}")"
     value="$(trim "${line#*=}")"
     case "$key" in
-      APP_GATEWAY_ENABLED|APP_GATEWAY_SITE_CODE|APP_GATEWAY_LISTEN_IP|APP_GATEWAY_LISTEN_PORT|APP_GATEWAY_UPSTREAM_IP|APP_GATEWAY_UPSTREAM_PORT|APP_GATEWAY_ENABLED_HOSTNAMES|APP_GATEWAY_LOG_LEVEL|APP_GATEWAY_CPU_LIMIT|APP_GATEWAY_MEMORY_LIMIT|APP_GATEWAY_PIDS_LIMIT) ;;
+      APP_GATEWAY_ENABLED|APP_GATEWAY_SITE_CODE|APP_GATEWAY_LISTEN_IP|APP_GATEWAY_LISTEN_PORT|APP_GATEWAY_UPSTREAM_IP|APP_GATEWAY_UPSTREAM_PORT|APP_GATEWAY_ENABLED_HOSTNAMES|APP_GATEWAY_LOG_LEVEL|APP_GATEWAY_CPU_LIMIT|APP_GATEWAY_MEMORY_LIMIT|APP_GATEWAY_PIDS_LIMIT|APP_GATEWAY_AUDIT_ENABLED|APP_GATEWAY_AUDIT_UID|APP_GATEWAY_AUDIT_GID) ;;
       *) die "Unsupported configuration key at line $line_number: $key" ;;
     esac
     [[ "$value" =~ ^[A-Za-z0-9._,:/-]*$ ]] || die "Unsupported value syntax at line $line_number"
@@ -148,6 +149,9 @@ load_config() {
     APP_GATEWAY_CPU_LIMIT APP_GATEWAY_MEMORY_LIMIT APP_GATEWAY_PIDS_LIMIT; do
     [[ -n "${CFG[$required]+present}" ]] || die "Required configuration key is missing: $required"
   done
+  [[ -v CFG[APP_GATEWAY_AUDIT_ENABLED] ]] || CFG[APP_GATEWAY_AUDIT_ENABLED]=false
+  CFG[APP_GATEWAY_AUDIT_UID]="${CFG[APP_GATEWAY_AUDIT_UID]:-}"
+  CFG[APP_GATEWAY_AUDIT_GID]="${CFG[APP_GATEWAY_AUDIT_GID]:-}"
 }
 
 validate_config() {
@@ -159,6 +163,12 @@ validate_config_values() {
   local hostname
   [[ "${CFG[APP_GATEWAY_ENABLED]}" == "true" || "${CFG[APP_GATEWAY_ENABLED]}" == "false" ]] \
     || die "APP_GATEWAY_ENABLED must be true or false"
+  [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == "true" || "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == "false" ]] \
+    || die "APP_GATEWAY_AUDIT_ENABLED must be true or false"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == "true" ]]; then
+    [[ "${CFG[APP_GATEWAY_AUDIT_UID]}" =~ ^[1-9][0-9]{0,8}$ && "${CFG[APP_GATEWAY_AUDIT_GID]}" =~ ^[1-9][0-9]{0,8}$ ]] \
+      || die "Audit UID and GID must be non-root numeric IDs"
+  fi
   [[ "${CFG[APP_GATEWAY_SITE_CODE]}" =~ ^[A-Z][A-Z0-9_-]{1,15}$ ]] \
     || die "APP_GATEWAY_SITE_CODE must be an uppercase site code"
   ipv4_valid "${CFG[APP_GATEWAY_LISTEN_IP]}" || die "Invalid listener IPv4 address"
@@ -210,6 +220,9 @@ APP_GATEWAY_LOG_LEVEL=INFO
 APP_GATEWAY_CPU_LIMIT=1.0
 APP_GATEWAY_MEMORY_LIMIT=256M
 APP_GATEWAY_PIDS_LIMIT=128
+APP_GATEWAY_AUDIT_ENABLED=false
+APP_GATEWAY_AUDIT_UID=
+APP_GATEWAY_AUDIT_GID=
 EOF
 }
 
@@ -294,7 +307,8 @@ write_config() {
   temporary="$(mktemp "$APP_GATEWAY_DIR/.gateway.env.XXXXXX")"
   for key in APP_GATEWAY_ENABLED APP_GATEWAY_SITE_CODE APP_GATEWAY_LISTEN_IP APP_GATEWAY_LISTEN_PORT \
     APP_GATEWAY_UPSTREAM_IP APP_GATEWAY_UPSTREAM_PORT APP_GATEWAY_ENABLED_HOSTNAMES APP_GATEWAY_LOG_LEVEL \
-    APP_GATEWAY_CPU_LIMIT APP_GATEWAY_MEMORY_LIMIT APP_GATEWAY_PIDS_LIMIT; do
+    APP_GATEWAY_CPU_LIMIT APP_GATEWAY_MEMORY_LIMIT APP_GATEWAY_PIDS_LIMIT \
+    APP_GATEWAY_AUDIT_ENABLED APP_GATEWAY_AUDIT_UID APP_GATEWAY_AUDIT_GID; do
     printf '%s=%s\n' "$key" "${CFG[$key]}" >> "$temporary"
   done
   chmod 600 "$temporary"
@@ -402,11 +416,20 @@ render_caddyfile() {
   local hostname
   local -a hostnames=()
   IFS=',' read -r -a hostnames <<< "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}"
-  printf '{\n  admin off\n  log {\n    output stdout\n    format json\n    level %s\n  }\n  layer4 {\n    tcp/%s:%s {\n      @approved tls sni' \
+  printf '{\n  admin off\n  log {\n    output stdout\n    format json\n    level %s\n  }\n  layer4 {\n    tcp/%s:%s {\n' \
     "${CFG[APP_GATEWAY_LOG_LEVEL]}" "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
+    printf '      route {\n        gateway_audit start\n        subroute {\n'
+  fi
+  printf '      @approved tls sni'
   for hostname in "${hostnames[@]}"; do printf ' %s' "$hostname"; done
-  printf '\n      route @approved {\n        proxy tcp/%s:%s\n      }\n      route {\n        close\n      }\n    }\n  }\n}\n' \
-    "${CFG[APP_GATEWAY_UPSTREAM_IP]}" "${CFG[APP_GATEWAY_UPSTREAM_PORT]}"
+  printf '\n      route @approved {\n'
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then printf '        gateway_audit accepted\n'; fi
+  printf '        proxy tcp/%s:%s\n      }\n      route {\n' "${CFG[APP_GATEWAY_UPSTREAM_IP]}" "${CFG[APP_GATEWAY_UPSTREAM_PORT]}"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then printf '        gateway_audit rejected\n'; fi
+  printf '        close\n      }\n'
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then printf '        }\n      }\n'; fi
+  printf '    }\n  }\n}\n'
 }
 
 new_candidate() {
@@ -447,17 +470,23 @@ prepare_docker() {
 }
 
 run_compose() {
+  local -a audit_file=()
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]:-false}" == true ]]; then
+    audit_file=(--file "$REPO_ROOT/docker-compose.gateway-audit.yml")
+  fi
   env \
     -u APP_GATEWAY_ENABLED -u APP_GATEWAY_SITE_CODE -u APP_GATEWAY_LISTEN_IP \
     -u APP_GATEWAY_LISTEN_PORT -u APP_GATEWAY_UPSTREAM_IP -u APP_GATEWAY_UPSTREAM_PORT \
     -u APP_GATEWAY_ENABLED_HOSTNAMES -u APP_GATEWAY_LOG_LEVEL -u APP_GATEWAY_CPU_LIMIT \
     -u APP_GATEWAY_MEMORY_LIMIT -u APP_GATEWAY_PIDS_LIMIT \
+    -u APP_GATEWAY_AUDIT_ENABLED -u APP_GATEWAY_AUDIT_UID -u APP_GATEWAY_AUDIT_GID \
     -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES -u COMPOSE_ENV_FILES \
+    -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose \
     --project-name "$PROJECT_NAME" \
     --project-directory "$REPO_ROOT" \
     --env-file "$CONFIG_FILE" \
-    --file "$COMPOSE_FILE" "$@"
+    --file "$COMPOSE_FILE" "${audit_file[@]}" "$@"
 }
 
 image_exists() {
@@ -474,6 +503,9 @@ run_caddy_validation() {
     "$IMAGE_NAME" list-modules)" || die "Custom Caddy module listing failed"
   grep -Fxq 'layer4.handlers.proxy' <<< "$modules" || die "Built image lacks the Layer 4 proxy handler"
   grep -Fxq 'layer4.handlers.close' <<< "$modules" || die "Built image lacks the Layer 4 close handler"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
+    grep -Fxq 'layer4.handlers.gateway_audit' <<< "$modules" || die "Built image lacks the gateway audit handler"
+  fi
   grep -Fxq 'layer4.matchers.tls' <<< "$modules" || die "Built image lacks the Layer 4 TLS matcher"
   grep -Fxq 'tls.handshake_match.sni' <<< "$modules" || die "Built image lacks the SNI matcher"
   adapted="$("${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
@@ -483,15 +515,28 @@ run_caddy_validation() {
   jq -e \
     --arg listen "tcp/${CFG[APP_GATEWAY_LISTEN_IP]}:${CFG[APP_GATEWAY_LISTEN_PORT]}" \
     --arg upstream "tcp/${CFG[APP_GATEWAY_UPSTREAM_IP]}:${CFG[APP_GATEWAY_UPSTREAM_PORT]}" \
+    --argjson audit "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" \
     --argjson names "$expected_names" '
+      ([.apps.layer4.servers[].routes] | .[0]) as $outer |
       (.admin.disabled == true) and
       (.apps | has("http") | not) and
       (.apps.layer4.servers | length == 1) and
       ([.apps.layer4.servers[] | .listen[]] == [$listen]) and
-      ([.apps.layer4.servers[] | .routes[] | .match[]? | .tls.sni[]?] | sort == ($names | sort)) and
-      ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "proxy") | .upstreams[]?.dial[]?] == [$upstream]) and
-      ([.apps.layer4.servers[] | .routes[] | .handle[]? | select(.handler == "close")] | length == 1) and
-      ([.apps.layer4.servers[] | .routes[] | .handle[]? | .handler] | unique == ["close", "proxy"])
+      (if $audit then
+        $outer == [{"handle":[
+          {"handler":"gateway_audit","mode":"start"},
+          {"handler":"subroute","routes":[
+            {"match":[{"tls":{"sni":$names}}],"handle":[
+              {"handler":"gateway_audit","mode":"accepted"},{"handler":"proxy","upstreams":[{"dial":[$upstream]}]}]},
+            {"handle":[{"handler":"gateway_audit","mode":"rejected"},{"handler":"close"}]}
+          ]}
+        ]}]
+      else
+        ([$outer[] | .match[]? | .tls.sni[]?] | sort == ($names | sort)) and
+        ([$outer[] | .handle[]? | select(.handler == "proxy") | .upstreams[]?.dial[]?] == [$upstream]) and
+        ([$outer[] | .handle[]? | select(.handler == "close")] | length == 1) and
+        ([$outer[] | .handle[]? | .handler] | unique == ["close", "proxy"])
+      end)
     ' <<< "$adapted" >/dev/null || die "Adapted Caddy configuration failed the listener/SNI/upstream/close audit"
   "${DOCKER_CMD[@]}" run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
     --security-opt no-new-privileges --volume "$candidate:/etc/caddy/Caddyfile:ro" \
@@ -779,6 +824,7 @@ restore_snapshot() {
     cp "$snapshot/gateway.env" "$CONFIG_FILE.restore"
     chmod 600 "$CONFIG_FILE.restore"
     mv "$CONFIG_FILE.restore" "$CONFIG_FILE"
+    validate_config
   fi
   mkdir -p "$GENERATED_DIR"
   if [[ -f "$snapshot/Caddyfile" ]]; then
@@ -881,7 +927,25 @@ cmd_build() {
   validate_config
   gateway_snapshot
   run_compose build "$SERVICE_NAME"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
+    run_compose build audit-collector
+  fi
   say "Image built locally. The running service was not started or restarted."
+}
+
+prepare_audit_directories() {
+  local root="$APP_GATEWAY_DIR/audit-private" path mode
+  for path in "$root" "$root/socket" "$root/data"; do
+    case "$path" in */socket) mode=710 ;; *) mode=700 ;; esac
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+      [[ "$(id -u)" == "${CFG[APP_GATEWAY_AUDIT_UID]}" && "$(id -g)" == "${CFG[APP_GATEWAY_AUDIT_GID]}" ]] \
+        || die "Create audit directories by running deploy as the configured audit UID and GID"
+      mkdir -m "$mode" "$path"
+    fi
+    [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%g:%a' "$path")" == \
+      "${CFG[APP_GATEWAY_AUDIT_UID]}:${CFG[APP_GATEWAY_AUDIT_GID]}:$mode" ]] \
+      || die "Unsafe audit directory ownership or permissions: $path"
+  done
 }
 
 cmd_deploy() {
@@ -892,6 +956,9 @@ cmd_deploy() {
   [[ -n "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" ]] || die "No application hostnames are enabled"
   prepare_docker
   image_exists || die "Gateway image is not built; run app-gateway build explicitly first"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
+    prepare_audit_directories
+  fi
   preflight || die "Preflight failed; no gateway deployment was attempted"
   local candidate
   candidate="$(new_candidate)"
@@ -905,6 +972,11 @@ cmd_deploy() {
   TEMP_CANDIDATE=""
   chmod 644 "$GENERATED_CADDYFILE"
   rm -f "$GENERATED_DIR/active.sha256"
+  if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
+    if ! run_compose up -d --no-deps --no-build audit-collector; then
+      warn "Connection log collector could not start; gateway traffic will remain available but events may be lost."
+    fi
+  fi
   if ! run_compose up -d --no-deps --no-build --force-recreate "$SERVICE_NAME" \
     || ! wait_gateway_ready "${CFG[APP_GATEWAY_LISTEN_IP]}" "${CFG[APP_GATEWAY_LISTEN_PORT]}"; then
     warn "Gateway activation failed or did not become ready; recent gateway logs follow."
@@ -1281,6 +1353,20 @@ cmd_logs() {
   fi
 }
 
+cmd_audit_logs() {
+  local -a options=(--tail 200)
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 1 && "$1" == "--follow" ]] || die "Usage: audit-logs [--follow]"
+    options+=(--follow)
+  fi
+  validate_config
+  [[ "${CFG[APP_GATEWAY_AUDIT_UID]}" =~ ^[1-9][0-9]{0,8}$ && "${CFG[APP_GATEWAY_AUDIT_GID]}" =~ ^[1-9][0-9]{0,8}$ ]] \
+    || die "Audit UID and GID must be configured to inspect collector logs"
+  prepare_docker
+  CFG[APP_GATEWAY_AUDIT_ENABLED]=true
+  run_compose logs "${options[@]}" audit-collector
+}
+
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
   local choice site hostname current_year
@@ -1384,6 +1470,7 @@ main() {
     restart) cmd_restart "$@" ;;
     remove) cmd_remove "$@" ;;
     logs) cmd_logs "$@" ;;
+    audit-logs) cmd_audit_logs "$@" ;;
     test) cmd_test ;;
     rollback) cmd_rollback "$@" ;;
     menu) menu ;;

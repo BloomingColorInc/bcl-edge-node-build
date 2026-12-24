@@ -14,11 +14,17 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 SOCKET_PATH = Path("/run/dashboard/metrics.sock")
 INTERVAL = 5
 HISTORY_LIMIT = 360
+AUDIT_DIR = Path("/var/lib/gateway-audit")
+AUDIT_ENABLED = os.environ.get("DASHBOARD_AUDIT_ENABLED") == "true"
+AUDIT_SEGMENT = re.compile(r"events-\d{20}\.jsonl\Z")
+AUDIT_PAGE_SIZE = 100
+AUDIT_READ_LIMIT = 1024 * 1024
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -119,6 +125,109 @@ class Sampler:
             self.sample()
 
 
+def audit_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError("Audit file is not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def audit_events(directory, before=None):
+    cursor_name = None
+    cursor_offset = None
+    if before is not None:
+        cursor_name, separator, offset = before.partition(":")
+        if not separator or not AUDIT_SEGMENT.fullmatch(cursor_name) or not re.fullmatch(r"\d{1,12}", offset):
+            raise ValueError("Invalid connection log cursor")
+        cursor_offset = int(offset)
+    segments = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if AUDIT_SEGMENT.fullmatch(entry.name):
+                segments.append(entry.name)
+                if len(segments) > 10000:
+                    raise OSError("Too many connection log segments")
+    segments.sort(reverse=True)
+    if cursor_name is not None:
+        if cursor_name not in segments:
+            raise OSError("Connection log cursor expired; return to the newest events")
+        segments = segments[segments.index(cursor_name):]
+    events = []
+    budget = AUDIT_READ_LIMIT
+    for name in segments:
+        with audit_file(directory / name) as file:
+            size = os.fstat(file.fileno()).st_size
+            end = cursor_offset if name == cursor_name else size
+            if end > size:
+                raise ValueError("Invalid connection log cursor offset")
+            while end > 0 and budget > 0:
+                start = max(0, end - min(65536, budget))
+                file.seek(start)
+                data = file.read(end - start)
+                if data and not data.endswith(b"\n"):
+                    raise ValueError("Incomplete connection log event")
+                budget -= len(data)
+                if start:
+                    newline = data.find(b"\n")
+                    if newline < 0:
+                        raise ValueError("Invalid connection log segment")
+                    start += newline + 1
+                    data = data[newline + 1:]
+                rows = []
+                position = start
+                for line in data.splitlines(keepends=True):
+                    if line.endswith(b"\n"):
+                        if len(line) > 4096:
+                            raise ValueError("Oversized connection log event")
+                        rows.append((position, json.loads(line)))
+                    position += len(line)
+                for position, event in reversed(rows):
+                    if not isinstance(event, dict):
+                        raise ValueError("Invalid connection log event")
+                    events.append(event)
+                    if len(events) == AUDIT_PAGE_SIZE:
+                        return events, f"{name}:{position}"
+                end = start
+            if end > 0:
+                return events, f"{name}:{end}"
+        cursor_offset = None
+    return events, None
+
+
+def audit_snapshot(directory, enabled, before=None):
+    if not enabled:
+        return {"enabled": False, "events": [], "next": None, "warnings": []}
+    warnings = []
+    status = None
+    try:
+        with audit_file(directory / "status.json") as file:
+            raw = file.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("Connection log status is too large")
+        status = json.loads(raw)
+        now = time.time()
+        if not isinstance(status, dict) or not isinstance(status.get("updated"), (int, float)):
+            raise ValueError("Invalid connection log status")
+        if not 0 <= now - status["updated"] <= 20:
+            warnings.append("Collector status is stale or has an invalid timestamp.")
+        producer_updated = status.get("producer_updated")
+        if not isinstance(producer_updated, (int, float)) or not 0 <= now - producer_updated <= 20:
+            warnings.append("Gateway log producer is not reporting.")
+        if status.get("producer_dropped") or status.get("collector_dropped"):
+            warnings.append("Connection events were lost; counters reset on restart.")
+        if status.get("error"):
+            warnings.append("Connection log storage reported an error.")
+    except (OSError, ValueError, UnicodeError) as exc:
+        warnings.append(f"Connection log status unavailable: {exc}")
+    try:
+        events, cursor = audit_events(directory, before)
+    except OSError as exc:
+        warnings.append(f"Connection log unavailable: {exc}")
+        events, cursor = [], None
+    return {"enabled": True, "events": events, "next": cursor, "warnings": warnings, "status": status}
+
+
 class Handler(BaseHTTPRequestHandler):
     sampler = None
 
@@ -126,8 +235,21 @@ class Handler(BaseHTTPRequestHandler):
         return "local-proxy"
 
     def do_GET(self):
+        url = urlsplit(self.path)
         if self.path == "/api/metrics":
             data = json.dumps(self.sampler.snapshot(), allow_nan=False).encode()
+            content_type = "application/json"
+        elif url.path == "/api/connections":
+            query = parse_qs(url.query, keep_blank_values=True)
+            if set(query) - {"before"} or any(len(values) != 1 for values in query.values()):
+                self.send_error(400, "Invalid connection log query")
+                return
+            try:
+                snapshot = audit_snapshot(AUDIT_DIR, AUDIT_ENABLED, query.get("before", [None])[0])
+                data = json.dumps(snapshot, allow_nan=False).encode()
+            except (ValueError, UnicodeError):
+                self.send_error(400, "Invalid connection log data or cursor")
+                return
             content_type = "application/json"
         elif self.path in ASSETS:
             filename, content_type = ASSETS[self.path]

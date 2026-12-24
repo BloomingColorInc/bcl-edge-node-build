@@ -135,6 +135,73 @@ gateway set-port 8443 --yes
 validation_output="$(gateway validate)" || fail_test "valid enabled config should validate"
 grep -q 'PASS: gateway environment' <<< "$validation_output" || fail_test "valid enabled config should validate"
 
+sed -i 's/^APP_GATEWAY_AUDIT_ENABLED=false$/APP_GATEWAY_AUDIT_ENABLED=true/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway validate >/dev/null 2>&1; then fail_test "audit requires non-root collector identity"; fi
+sed -i 's/^APP_GATEWAY_AUDIT_UID=$/APP_GATEWAY_AUDIT_UID=1000/; s/^APP_GATEWAY_AUDIT_GID=$/APP_GATEWAY_AUDIT_GID=1000/' "$TEST_ROOT/app-gateway/gateway.env"
+gateway validate >/dev/null || fail_test "audit-enabled configuration should validate"
+audit_render="$(gateway render)"
+grep -Fq 'gateway_audit start' <<< "$audit_render" || fail_test "audit route must record connection starts"
+grep -Fq 'gateway_audit accepted' <<< "$audit_render" || fail_test "audit route must record accepted connections"
+grep -Fq 'gateway_audit rejected' <<< "$audit_render" || fail_test "audit route must record rejected connections"
+gateway set-port 8443 --yes >/dev/null
+grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=true' "$TEST_ROOT/app-gateway/gateway.env" || fail_test "config updates must preserve audit settings"
+sed -i 's/^APP_GATEWAY_AUDIT_ENABLED=true$/APP_GATEWAY_AUDIT_ENABLED=false/' "$TEST_ROOT/app-gateway/gateway.env"
+if gateway render | grep -q 'gateway_audit'; then fail_test "disabled audit must preserve the original route"; fi
+
+jq -n '{
+  admin:{disabled:true},
+  apps:{layer4:{servers:{srv0:{listen:["tcp/127.0.0.1:8443"],routes:[{handle:[
+    {handler:"gateway_audit",mode:"start"},
+    {handler:"subroute",routes:[
+      {match:[{tls:{sni:["allowed.test.invalid"]}}],handle:[
+        {handler:"gateway_audit",mode:"accepted"},
+        {handler:"proxy",upstreams:[{dial:["tcp/100.115.206.224:443"]}]}]},
+      {handle:[{handler:"gateway_audit",mode:"rejected"},{handler:"close"}]}
+    ]}
+  ]}]}}}}
+}' > "$TEST_ROOT/audit-adapted.json"
+cat > "$TEST_ROOT/audit-validation.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$1/scripts/app-gateway-ops.sh"
+ADAPTED="$2"
+CFG[APP_GATEWAY_AUDIT_ENABLED]=true
+CFG[APP_GATEWAY_LISTEN_IP]=127.0.0.1
+CFG[APP_GATEWAY_LISTEN_PORT]=8443
+CFG[APP_GATEWAY_UPSTREAM_IP]=100.115.206.224
+CFG[APP_GATEWAY_UPSTREAM_PORT]=443
+CFG[APP_GATEWAY_ENABLED_HOSTNAMES]=allowed.test.invalid
+image_exists() { :; }
+fake_docker() {
+  case "$*" in
+    *list-modules*) printf '%s\n' layer4.handlers.proxy layer4.handlers.close layer4.handlers.gateway_audit layer4.matchers.tls tls.handshake_match.sni ;;
+    *adapt*) cat "$ADAPTED" ;;
+    *validate*) : ;;
+    *) return 1 ;;
+  esac
+}
+DOCKER_CMD=(fake_docker)
+run_caddy_validation /dev/null
+EOF
+bash "$TEST_ROOT/audit-validation.sh" "$SOURCE_ROOT" "$TEST_ROOT/audit-adapted.json" >/dev/null \
+  || fail_test "valid adapted audit route should pass structural validation"
+jq '.apps.layer4.servers.srv0.routes[0].handle[1].routes[1].handle[1].handler="proxy"' \
+  "$TEST_ROOT/audit-adapted.json" > "$TEST_ROOT/audit-tampered.json"
+if bash "$TEST_ROOT/audit-validation.sh" "$SOURCE_ROOT" "$TEST_ROOT/audit-tampered.json" >/dev/null 2>&1; then
+  fail_test "modified fallback route must fail audit validation"
+fi
+bash -c '
+  source "$1/scripts/app-gateway-ops.sh"
+  validate_config() {
+    CFG[APP_GATEWAY_AUDIT_ENABLED]=false
+    CFG[APP_GATEWAY_AUDIT_UID]=1000
+    CFG[APP_GATEWAY_AUDIT_GID]=1000
+  }
+  prepare_docker() { :; }
+  run_compose() { [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true && "$*" == "logs --tail 200 --follow audit-collector" ]]; }
+  cmd_audit_logs --follow
+' _ "$SOURCE_ROOT" || fail_test "audit-logs must target only the collector even after logging is disabled"
+
 if gateway allow-ports >/dev/null 2>&1; then
   fail_test "noninteractive firewall changes must require --yes"
 fi
@@ -167,6 +234,7 @@ GENERATED_CADDYFILE="$GENERATED_DIR/Caddyfile"
 validate_config() {
   CFG[APP_GATEWAY_SITE_CODE]=LOU
   CFG[APP_GATEWAY_ENABLED]=true
+  CFG[APP_GATEWAY_AUDIT_ENABLED]=false
   CFG[APP_GATEWAY_ENABLED_HOSTNAMES]=robin.internal-apps.aws.internal.bloomingcolor.com
   CFG[APP_GATEWAY_LISTEN_IP]=127.0.0.1
   CFG[APP_GATEWAY_LISTEN_PORT]=443
@@ -230,6 +298,7 @@ TEST_OUTCOME="$3"
 CONFIG_FILE="$TEST_DATA/gateway.env"
 GENERATED_DIR="$TEST_DATA/generated"
 GENERATED_CADDYFILE="$GENERATED_DIR/Caddyfile"
+validate_config() { CFG[APP_GATEWAY_AUDIT_ENABLED]=false; }
 run_compose() { printf '%s\n' "$*" >> "$TEST_DATA/compose.log"; }
 wait_gateway_ready() { [[ "$1:$2" == "127.0.0.1:8443" && "$TEST_OUTCOME" == success ]]; }
 restore_snapshot "$TEST_DATA/snapshot"

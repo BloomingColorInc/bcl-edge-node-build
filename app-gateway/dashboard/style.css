@@ -75,5 +75,16 @@ canvas { width: 100%; height: 220px; display: block; margin: 1rem 0; }
 .legend.rx { background: var(--chart-rx); margin-left: 0; }.legend.tx { background: var(--chart-tx); }
 .note { border-left: 3px solid var(--burgundy); padding: .1rem 1rem; margin: 2rem 0; max-width: 90ch; }
 .note h2 { margin: 0; }.note p { font-size: .9rem; }
+.connection-log { margin-top: 1rem; }
+.log-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
+.log-controls { display: flex; gap: .5rem; }
+.log-controls button { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .35rem; padding: .5rem .8rem; cursor: pointer; }
+.log-controls button:disabled { opacity: .5; cursor: not-allowed; }
+.log-controls button:focus-visible { outline: 3px solid var(--pink); outline-offset: 2px; }
+#log-status { margin: .8rem 0; }
+.log-table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+th, td { padding: .65rem .5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+th { color: var(--muted); }
 @media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .charts { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { main { padding: 1rem; }.topbar { padding: 1rem; gap: .7rem; flex-wrap: wrap; }.topbar img { width: 120px; }.topbar div { padding-left: .7rem; }.readonly { display: none; }.theme-toggle { margin-left: auto; }.intro { align-items: start; flex-direction: column; }.cards { grid-template-columns: 1fr; } }

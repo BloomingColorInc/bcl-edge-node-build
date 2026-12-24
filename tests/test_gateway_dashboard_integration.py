@@ -32,7 +32,8 @@ class DashboardIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="bcl-dashboard-test-") as directory, socket.socket() as listener:
             root = Path(directory)
             shutil.copytree(ROOT / "app-gateway/dashboard", root / "app-gateway/dashboard")
-            for name in ("Dockerfile.gateway-dashboard", "Dockerfile.gateway-dashboard.dockerignore", "docker-compose.gateway-dashboard.yml"):
+            for name in ("Dockerfile.gateway-dashboard", "Dockerfile.gateway-dashboard.dockerignore",
+                         "docker-compose.gateway-dashboard.yml", "docker-compose.gateway-dashboard-audit.yml"):
                 shutil.copy(ROOT / name, root / name)
             image = "bcl-gateway-dashboard-test:" + uuid.uuid4().hex[:12]
             compose_file = root / "docker-compose.gateway-dashboard.yml"
@@ -40,6 +41,16 @@ class DashboardIntegration(unittest.TestCase):
             private = root / "app-gateway/dashboard-private"
             (private / "tls").mkdir(parents=True, mode=0o700)
             (private / "socket").mkdir(mode=0o700)
+            audit = root / "app-gateway/audit-private/data"
+            audit.mkdir(parents=True, mode=0o700)
+            (audit / "status.json").write_text(json.dumps({
+                "updated": time.time(), "producer_updated": time.time(),
+                "producer_dropped": 0, "collector_dropped": 0, "error": None,
+            }))
+            (audit / "events-00000000000000000000.jsonl").write_text(json.dumps({
+                "time": time.time(), "type": "rejected", "remote": "192.0.2.1:1234",
+                "server_name": "unauthorized.test.invalid",
+            }) + "\n")
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             gateway_port = listener.getsockname()[1]
@@ -67,7 +78,9 @@ class DashboardIntegration(unittest.TestCase):
             example = example.replace("REPLACE_WITH_CADDY_BCRYPT_HASH", password_hash)
             (private / "Caddyfile").write_text(example)
             compose = ("docker", "compose", "--env-file", str(env), "-f",
-                       str(root / "docker-compose.gateway-dashboard.yml"), "-p", "dashboard-test-" + uuid.uuid4().hex[:12])
+                       str(root / "docker-compose.gateway-dashboard.yml"), "-f",
+                       str(root / "docker-compose.gateway-dashboard-audit.yml"),
+                       "-p", "dashboard-test-" + uuid.uuid4().hex[:12])
             try:
                 command(*compose, "up", "-d", "--build")
                 context = ssl.create_default_context(cafile=str(private / "tls/cert.pem"))
@@ -101,6 +114,7 @@ class DashboardIntegration(unittest.TestCase):
                     self.fail("HTTPS proxy did not become ready:\n" + command(*compose, "logs", "--no-color"))
                 self.assertEqual(request("/")[0], 401)
                 self.assertEqual(request("/api/metrics", "monitor:wrong")[0], 401)
+                self.assertEqual(request("/api/connections")[0], 401)
                 self.assertEqual(request("/logo-light.svg")[0], 401)
                 for attempt in range(20):
                     status, page = request("/", "monitor:" + PASSWORD)
@@ -119,6 +133,20 @@ class DashboardIntegration(unittest.TestCase):
                 self.assertEqual(data["listener"], f"127.0.0.1:{gateway_port}")
                 self.assertEqual(data["interface"], "lo")
                 self.assertTrue(data["history"][-1]["listening"])
+                status, body = request("/api/connections", "monitor:" + PASSWORD)
+                self.assertEqual(status, 200)
+                events = json.loads(body)
+                self.assertTrue(events["enabled"])
+                self.assertEqual(events["events"][0]["remote"], "192.0.2.1:1234")
+                command(*compose, "exec", "-T", "metrics", "python", "-c",
+                        "import errno, os\n"
+                        "try:\n"
+                        " os.open('/var/lib/gateway-audit/read-only-probe', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
+                        "except OSError as exc:\n"
+                        " assert exc.errno == errno.EROFS, exc\n"
+                        "else:\n"
+                        " raise AssertionError('audit mount is writable')\n"
+                        "assert not os.path.exists('/run/gateway-audit/ingest.sock')\n")
                 with self.assertRaises(ssl.SSLCertVerificationError):
                     request("/", tls=ssl.create_default_context())
                 with socket.create_connection(("127.0.0.2", web_port), timeout=3) as raw:

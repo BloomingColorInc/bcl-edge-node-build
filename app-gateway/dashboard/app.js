@@ -3,6 +3,9 @@
 const byId = id => document.getElementById(id);
 const themeKey = "gateway-dashboard-theme";
 let current = null;
+let logCursor = null;
+let showingLatest = true;
+let logBusy = false;
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -119,6 +122,45 @@ async function refresh() {
   }
 }
 
+async function refreshLog(before = null) {
+  if (logBusy) return;
+  logBusy = true;
+  try {
+    const url = before ? `/api/connections?before=${encodeURIComponent(before)}` : "/api/connections";
+    const response = await fetch(url, {cache: "no-store"});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const rows = document.createDocumentFragment();
+    for (const event of data.events) {
+      const row = document.createElement("tr");
+      const timestamp = Number.isFinite(event.time) ? new Date(event.time * 1000).toLocaleString() : "Unknown";
+      for (const value of [timestamp, event.type, event.remote, event.server_name]) {
+        const cell = document.createElement("td");
+        cell.textContent = value || "—";
+        row.appendChild(cell);
+      }
+      rows.appendChild(row);
+    }
+    byId("log-events").replaceChildren(rows);
+    logCursor = data.next;
+    byId("log-older").disabled = !logCursor;
+    byId("log-status").textContent = !data.enabled
+      ? "Connection logging is not enabled for this dashboard."
+      : data.warnings.length ? data.warnings.join(" ") : `${data.events.length} ${data.events.length === 1 ? "event" : "events"} shown.`;
+  } catch (error) {
+    byId("log-status").textContent = `Connection log unavailable: ${error.message}`;
+    byId("log-older").disabled = true;
+  } finally {
+    logBusy = false;
+  }
+}
+
+byId("log-latest").addEventListener("click", () => { showingLatest = true; refreshLog(); });
+byId("log-older").addEventListener("click", () => {
+  if (logCursor) { showingLatest = false; refreshLog(logCursor); }
+});
 window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
+refreshLog();
 setInterval(refresh, 5000);
+setInterval(() => { if (showingLatest) refreshLog(); }, 5000);

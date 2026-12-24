@@ -1,1 +1,5 @@
 **
+!app-gateway/
+!app-gateway/audit-plugin/
+!app-gateway/audit-plugin/go.mod
+!app-gateway/audit-plugin/audit.go

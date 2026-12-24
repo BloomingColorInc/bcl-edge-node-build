@@ -77,11 +77,19 @@ prepare_docker() {
 }
 
 run_compose() {
+  local -a audit_file=()
+  case "${1:-}" in
+    up|config)
+      if gateway_audit_enabled; then
+        audit_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-audit.yml")
+      fi
+      ;;
+  esac
   env -u DASHBOARD_UID -u DASHBOARD_GID -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT \
     -u GATEWAY_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
     -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
-    --env-file "$CONFIG_FILE" --file "$COMPOSE_FILE" "$@"
+    --env-file "$CONFIG_FILE" --file "$COMPOSE_FILE" "${audit_file[@]}" "$@"
 }
 
 require_config() {
@@ -96,6 +104,18 @@ check_files() {
     [[ -f "$file" && -r "$file" ]] || die "Dashboard file missing or unreadable: $file"
   done
   [[ -d "$PRIVATE_DIR/socket" ]] || die "Dashboard socket directory is missing: $PRIVATE_DIR/socket"
+  local gateway_env="$REPO_ROOT/app-gateway/gateway.env" audit_data="$REPO_ROOT/app-gateway/audit-private/data"
+  local uid gid
+  if gateway_audit_enabled; then
+    uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"; gid="$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
+    [[ "$uid" =~ ^[1-9][0-9]{0,8}$ && "$gid" =~ ^[1-9][0-9]{0,8}$ ]] \
+      || die "Dashboard UID and GID must be non-root numeric IDs"
+    [[ "$uid" == "$(config_value "$gateway_env" APP_GATEWAY_AUDIT_UID)" && \
+       "$gid" == "$(config_value "$gateway_env" APP_GATEWAY_AUDIT_GID)" ]] \
+      || die "Dashboard and audit collector must use the same non-root UID and GID"
+    [[ -d "$audit_data" && ! -L "$audit_data" && "$(stat -c '%u:%g:%a' "$audit_data")" == "$uid:$gid:700" ]] \
+      || die "Audit data directory is missing or unsafe; deploy the audit-enabled gateway first"
+  fi
   if grep -Eq 'REPLACE_WITH_CADDY_BCRYPT_HASH|gateway-monitor\.example\.internal|192\.0\.2\.10|100\.64\.0\.10' "$PRIVATE_DIR/Caddyfile"; then
     die "Dashboard Caddyfile still contains example placeholders"
   fi
@@ -104,8 +124,38 @@ check_files() {
 config_value() {
   local file="$1" key="$2"
   [[ -f "$file" ]] || return 0
-  awk -F= -v key="$key" '$1 == key { value=substr($0, length(key)+2); count++ }
+  awk -F= -v key="$key" '
+    /^[[:space:]]*#/ { next }
+    NF >= 2 {
+      name=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      if (name == key) {
+        value=substr($0, index($0, "=")+1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        count++
+      }
+    }
     END { if (count == 1) print value }' "$file"
+}
+
+gateway_audit_enabled() {
+  local file="$REPO_ROOT/app-gateway/gateway.env" value
+  [[ -f "$file" ]] || return 1
+  value="$(awk -F= '
+    /^[[:space:]]*#/ { next }
+    NF >= 2 {
+      name=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      if (name == "APP_GATEWAY_AUDIT_ENABLED") {
+        value=substr($0, index($0, "=")+1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        count++
+      }
+    }
+    END { if (count > 1) print "duplicate"; else if (count == 1) print "1:" value; else print "0" }' "$file")"
+  case "$value" in
+    1:true) return 0 ;;
+    1:false|0) return 1 ;;
+    *) die "Invalid or duplicate APP_GATEWAY_AUDIT_ENABLED in gateway configuration" ;;
+  esac
 }
 
 prompt_value() {

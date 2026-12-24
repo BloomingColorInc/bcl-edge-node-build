@@ -32,10 +32,14 @@ Result: Triad and edge do not both ping/poll the same edge devices, which preven
 
 ### Deploy Poller With Group
 
+Before opening the main menu or running `poller-deploy`, securely back up the repository `.env` and review it
+afterward: legacy startup synchronization replaces every matching local value with the `env_example.txt` entry,
+even when the template has not changed. Direct `app-gateway` and `app-gateway-dashboard` commands bypass it.
+
 Menu wizard:
 
 1. Run `bash scripts/edge-node-ops.sh`
-2. Open `5) LibreNMS Poller Agent`
+2. Open `2) LibreNMS Poller Agent`
 3. Select `2) Deploy/Re-Deploy Poller Agent`
 4. Set `Poller group` to the site value (for example `1` for LOM)
 
@@ -50,6 +54,13 @@ Short form:
 ```bash
 bash scripts/edge-node-ops.sh poller-deploy -g 2
 ```
+
+Both commands still prompt for deployment details. Enter the intended value at the **Poller group** prompt:
+leaving it blank uses `LIBRENMS_POLLER_GROUP` from the invoking environment (default `1`), even if `-g 2` was
+supplied. Verify `SIDECAR_GROUP` after deployment. The operations script does not source repository `.env` values.
+Likewise, a blank Redis host uses its configured default, not a different DB host entered at the prompt; enter the
+Redis host explicitly when needed. The DB and Redis port prompt defaults are `3306` and `6379`; the corresponding
+`LIBRENMS_POLLER_*_PORT` entries in the template do not change these prompt defaults.
 
 ### Verify Poller Group In Container
 
@@ -86,7 +97,7 @@ Cause:
 Fix:
 
 1. Move device to correct non-zero edge group.
-2. Redeploy edge poller with matching `--poller-group` value.
+2. Redeploy the edge poller and explicitly enter the matching group at the prompt.
 3. Ensure Triad poller scope excludes that edge group.
 4. Confirm eventlog shows checks from the site poller only (no alternating Triad poller name).
 
@@ -137,8 +148,8 @@ bash scripts/app-gateway-ops.sh status
 The gateway helper does not source shell configuration or the LibreNMS `.env`. Compose receives only
 `app-gateway/gateway.env` through an explicit `--env-file`; ambient `APP_GATEWAY_*` and `COMPOSE_*` variables are
 cleared for gateway Compose operations. Site configuration lives outside `env_example.txt` and is not changed by
-bootstrap or repair. The main interactive edge-node menu retains its existing startup `.env` synchronization; use
-the direct commands when you need the gateway path alone.
+bootstrap or repair. The interactive edge-node menu and other legacy direct commands retain startup `.env`
+synchronization; use the direct gateway or dashboard commands when you need to avoid that side effect.
 
 Initialize only after confirming the target host:
 
@@ -212,8 +223,8 @@ Portainer, UFW, and other existing edge services.
 
    The build uses Caddy `2.11.9`, official amd64 image manifests pinned by digest, and caddy-l4 commit
    `83261eddca6a4a20bcdb8790f6393d9e6f140abf`. It verifies the plugin modules. A build does not start or restart the
-   gateway. The current edge node has limited headroom; check CPU, memory, and disk and schedule the build. Do not
-   build automatically during unrelated CLI actions.
+   gateway. If connection logging is enabled, this action also builds the audit collector. Check CPU, memory,
+   and disk and schedule the build. Do not build automatically during unrelated CLI actions.
 4. On the edge node, explicitly enable the approved hostnames and gateway, then run `preflight` and capture baseline
    immediately before the pilot. Only use test hostnames with explicit app-owner approval.
 5. Start with `APP_GATEWAY_LISTEN_PORT=8443` where possible. After validating the config and preflight, deploy:
@@ -225,10 +236,12 @@ Portainer, UFW, and other existing edge services.
 
    To run from automation, use `deploy --yes`. The command does not build, uses only the isolated Compose project
    and `--no-deps`, checks the listener before starting, validates the candidate Caddy config, and creates a
-   gateway-scoped rollback snapshot. It force-recreates only the gateway service so a new bind-mounted config is
-   loaded; active gateway sessions will be interrupted. It waits for Caddy to own the configured listener with the
-   expected effective capabilities, and stops a failed or restarting gateway instead of reporting success. It never
-   uses `edge-node` Compose or `--remove-orphans`. Review and approve the UID-0 tradeoff below before deployment.
+   gateway-scoped rollback snapshot. It force-recreates the gateway service so a new bind-mounted config is
+   loaded; active gateway sessions will be interrupted. With connection logging enabled, it also attempts to start
+   the audit collector; collector startup failure is reported but does not block gateway traffic. It waits for Caddy
+   to own the configured listener with the expected effective capabilities, and stops a failed or restarting gateway
+   instead of reporting success. It never uses `edge-node` Compose or `--remove-orphans`. Review and approve the
+   UID-0 tradeoff below before deployment.
 6. From a test client that can reach the edge node, verify passthrough with a certificate-validating client:
 
    ```bash
@@ -278,7 +291,8 @@ approval before production deployment. Do not add `NET_ADMIN`, `SYS_ADMIN`, or p
 the host sysctl. With host networking, the single capability applies within the host network namespace.
 
 An image rebuild is **not** required for this Compose-only change when the pinned gateway image is already present;
-recreate only the gateway container. An image build is required if the approved pinned image is absent or its
+recreate the gateway container. If connection logging is enabled, deployment also attempts to start its collector.
+An image build is required if the approved pinned image is absent or its
 Dockerfile changed. Switching between 8443 and 443 requires a configuration change and deployment, not a rebuild.
 Preflight checks the host threshold, local address, listener availability, and normalized Compose settings; these
 static checks alone do not prove a successful bind. Deployment additionally checks the running Caddy process and
@@ -322,8 +336,9 @@ bash scripts/edge-node-ops.sh app-gateway preflight
 
 Stop on failed validation/preflight. Preflight cannot prove that the process will bind. If the pinned image is
 absent or its Dockerfile changed, explicitly run `bash scripts/edge-node-ops.sh app-gateway build` during an
-approved build window, then rerun `validate`. Otherwise no rebuild is needed. Deploy only the gateway and record
-the snapshot path printed by deployment:
+approved build window, then rerun `validate`. If connection logging is enabled, ensure its collector image is also
+built. Otherwise no rebuild is needed. Deploy the gateway (and, when enabled, its audit collector) and record the
+snapshot path printed by deployment:
 
 ```bash
 bash scripts/edge-node-ops.sh app-gateway deploy
@@ -476,7 +491,7 @@ use `docker compose down`, prune operations, general bootstrap, or broad network
 
 | Risk (likelihood / impact) | Preventive controls | Detection | Recovery | Residual risk | Approval |
 | --- | --- | --- | --- | --- | --- |
-| Legacy `.env` synchronization (medium / high) | Separate config; direct dispatch bypasses sync | Compare `.env` before/after direct command | Use the direct helper path | Interactive legacy menu still syncs `.env` | Platform owner for any legacy sync change |
+| Legacy `.env` synchronization (medium / high) | Back up `.env`; direct gateway/dashboard dispatch bypasses sync | Review `.env` after legacy commands | Restore intended values from a protected backup | Interactive menu, bootstrap, and other direct commands overwrite template-matched values | Platform owner for any legacy sync change |
 | Bootstrap/repair side effects (low / high) | Gateway is not in either workflow | Review commands and runbooks | Do not run bootstrap for gateway | Operators can still invoke legacy repair independently | Platform owner |
 | Listener conflict or exposure (medium / high) | LAN-IP-only TCP bind, no published ports, preflight | `ss`, container status, source-device test | Stop only the gateway | Same-LAN clients require host firewall controls | Host firewall owner |
 | Build resource exhaustion (medium / medium) | Explicit build, CPU/memory/PID caps, bounded logs | Host resource and Docker metrics | Stop/cancel build | Go build may temporarily use substantial memory/disk | Maintenance-window owner |
@@ -496,7 +511,8 @@ Repository implementation and local tests do not authorize production deployment
 hostname selection; test-app use; client/source endpoints and networks; host firewall rules; any NetBird policy;
 FortiGate/SonicWall DNS behavior and records; DHCP distribution; production port 443; application owner validation;
 Fire TV acceptance; and production rollout. Confirm firmware/API limitations on each firewall before planning DNS
-steps. No DNS, firewall, NetBird, DHCP, AWS, or production-node changes have been performed by this implementation.
+steps. Repository implementation and local tests alone do not establish the current deployment state; verify it on
+the target node and with the relevant infrastructure owners.
 
 ## Optional gateway monitoring dashboard
 
@@ -665,3 +681,90 @@ python3 -m unittest discover -s tests -p test_gateway_dashboard_integration.py -
 ```
 
 The CLI's mocked Docker and menu regression test is `bash tests/test-app-gateway-dashboard-ops.sh`.
+
+### Optional connection logging
+
+Connection logging is **off by default**, including for existing configurations. Before production use, build and
+run the isolated tests below on an approved development host, then schedule an approved maintenance window. This
+feature adds a collector to the gateway Compose project and a read-only event view to the authenticated dashboard.
+It does not mount the Docker socket in either dashboard container.
+
+The collector runs as the same dedicated non-root UID/GID as the dashboard. The gateway gets only a separate Unix
+datagram socket mount and supplementary socket group; the dashboard mounts only the log directory, read-only.
+Logs include client IP addresses and ports, timestamps, requested SNI hostnames, and route decisions. They do not
+include HTTP requests, URLs, credentials, or decrypted TLS contents. A source may represent an upstream proxy or
+NAT rather than an individual device. Restrict dashboard access, host access, and backups according to your
+organization's privacy and retention policy; the local files are not encrypted by this feature.
+
+1. Configure the dashboard first. As its dedicated non-root owner, obtain the `DASHBOARD_UID` and `DASHBOARD_GID`
+   from `app-gateway/dashboard.env`. Edit `app-gateway/gateway.env` and add or change these entries to match:
+
+   ```dotenv
+   APP_GATEWAY_AUDIT_ENABLED=true
+   APP_GATEWAY_AUDIT_UID=<dashboard-uid>
+   APP_GATEWAY_AUDIT_GID=<dashboard-gid>
+   ```
+
+   Replace the placeholders with numeric non-root IDs. Existing configurations without these settings remain
+   unchanged. The configured user must own the audit directories; run the gateway deployment as that same account
+   so it can create them. Docker must map these IDs to the host account.
+2. In an approved window, build the gateway and collector, validate and deploy the gateway, then recreate the
+   dashboard to apply its read-only log mount:
+
+   ```bash
+   bash scripts/edge-node-ops.sh app-gateway build
+   bash scripts/edge-node-ops.sh app-gateway validate
+   bash scripts/edge-node-ops.sh app-gateway preflight
+   bash scripts/edge-node-ops.sh app-gateway deploy
+   bash scripts/edge-node-ops.sh app-gateway-dashboard redeploy
+   ```
+
+   Gateway deployment recreates the gateway and briefly interrupts connections. A collector startup or storage
+   failure must not block gateway traffic; inspect the dashboard logging warning and gateway logs if it occurs.
+   The collector's own bounded diagnostics are available through
+   `bash scripts/edge-node-ops.sh app-gateway audit-logs` (add `--follow` for live output).
+3. From an authorized client, verify a permitted hostname, an unauthorized hostname, the displayed source
+   endpoint and SNI, and the dashboard's warnings. An `accepted` event means the SNI route was selected, not that
+   the upstream connection or TLS handshake succeeded. `rejected` means a non-allowlisted SNI reached the close
+   route. Missing or malformed SNI is reported as `incomplete`, not attributed to an application.
+
+Events are best effort: the bounded in-memory queue, Unix datagrams, collector restarts, storage errors, and
+overload can lose events without blocking traffic. The dashboard reports stale producer/collector status and
+known drops, but cannot prove completeness. Producer and collector drop counters reset when their respective
+processes restart; an unreported crash can lose events. The dashboard pages through up to 100 events at a time.
+
+The collector periodically removes event segments after approximately seven days, subject to an **8 GiB
+event-storage cap** and an 8,192-segment limit. Oldest segments are deleted first as needed, and hourly segment
+rotation can remove records before seven days. The cap reserves space for status files but does not include Docker container logs, backups,
+filesystem overhead, or copies outside this directory. Monitor free disk separately. Logs are stored under the
+git-ignored `app-gateway/audit-private/`; gateway or dashboard removal does not delete them.
+
+To disable logging, set `APP_GATEWAY_AUDIT_ENABLED=false`, deploy the gateway, and redeploy the dashboard. The
+collector remains running to maintain retention even if the gateway is stopped or removed. To stop it explicitly
+after disabling logging, retain the UID/GID settings and run from the repository root (use `sudo -A` before `env`
+if Docker access requires it):
+
+```bash
+env -u APP_GATEWAY_AUDIT_UID -u APP_GATEWAY_AUDIT_GID -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME \
+  -u COMPOSE_ENV_FILES -u COMPOSE_PROFILES \
+  docker compose --project-name edge-app-gateway --project-directory "$PWD" \
+  --env-file app-gateway/gateway.env --file docker-compose.app-gateway.yml \
+  --file docker-compose.gateway-audit.yml stop audit-collector
+```
+
+Stopping the collector also stops automatic retention until it is started again. Existing logs remain on disk.
+Use gateway snapshots and the gateway rollback command if activation fails; review the restored logging setting
+and redeploy the dashboard accordingly.
+
+Focused offline checks:
+
+```bash
+python3 -m unittest discover -s tests -p test_gateway_audit.py -v
+python3 -m unittest discover -s tests -p test_gateway_dashboard.py -v
+bash tests/test-app-gateway-ops.sh
+bash tests/test-app-gateway-dashboard-ops.sh
+```
+
+For end-to-end TLS passthrough, rejection, socket permissions, collector outage, and recovery, use the separately
+tagged image and isolated loopback integration test described in the gateway section. It starts temporary
+containers and local listeners and must only be run with permission on a suitable host.

@@ -31,7 +31,15 @@
       <article class="card chart-card"><h2>Established connections</h2><p>Matching IPv4 local address and port</p><canvas id="connections-chart" aria-label="Established connections history" role="img"></canvas><div class="chart-caption">Last 30 minutes at most · oldest to newest</div></article>
       <article class="card chart-card"><h2>Interface throughput</h2><p id="interface-label">All traffic on the selected interface</p><canvas id="traffic-chart" aria-label="Interface receive and transmit throughput history" role="img"></canvas><div class="chart-caption"><span class="legend rx"></span> Receive <span class="legend tx"></span> Transmit · bytes/sec</div></article>
     </section>
-    <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Interface traffic includes other workloads. TLS passthrough does not expose per-app requests. History is kept in memory and resets when the dashboard restarts.</p></section>
+    <section class="card connection-log" aria-labelledby="connection-log-title">
+      <div class="log-heading">
+        <div><h2 id="connection-log-title">Connection events</h2><p>Best-effort TLS connection observations, not application requests.</p></div>
+        <div class="log-controls"><button id="log-latest" type="button">Latest</button><button id="log-older" type="button" disabled>Older</button></div>
+      </div>
+      <p id="log-status" role="status">Checking connection logging…</p>
+      <div class="log-table"><table><thead><tr><th>Time</th><th>Outcome</th><th>Client endpoint</th><th>Hostname (SNI)</th></tr></thead><tbody id="log-events"></tbody></table></div>
+    </section>
+    <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Interface traffic includes other workloads. TLS passthrough does not expose per-app requests. Metric history is kept in memory and resets when the dashboard restarts; connection events are retained separately when enabled.</p></section>
   </main>
 </body>
 </html>

@@ -3,6 +3,7 @@ import json
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,54 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_connection_log_pagination_and_health(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            now = time.time()
+            status = {"updated": now, "producer_updated": now, "producer_dropped": 0, "collector_dropped": 0}
+            (path / "status.json").write_text(json.dumps(status))
+            for segment in range(2):
+                filename = path / f"events-{segment:020d}.jsonl"
+                filename.write_text("".join(json.dumps({"id": segment * 90 + index}) + "\n" for index in range(90)))
+            first = dashboard.audit_snapshot(path, True)
+            self.assertEqual(len(first["events"]), 100)
+            self.assertEqual(first["warnings"], [])
+            second = dashboard.audit_snapshot(path, True, first["next"])
+            self.assertEqual(len(second["events"]), 80)
+            self.assertIsNone(second["next"])
+            ids = [event["id"] for event in first["events"] + second["events"]]
+            self.assertEqual(ids, list(reversed(range(180))))
+            status["producer_dropped"] = 2
+            status["updated"] = now - 60
+            (path / "status.json").write_text(json.dumps(status))
+            unhealthy = dashboard.audit_snapshot(path, True)
+            self.assertTrue(any("stale" in item for item in unhealthy["warnings"]))
+            self.assertTrue(any("lost" in item for item in unhealthy["warnings"]))
+            with self.assertRaises(ValueError):
+                dashboard.audit_events(path, "../../status.json:1")
+            self.assertFalse(dashboard.audit_snapshot(path, False)["enabled"])
+
+    def test_connection_log_missing_and_expired_cursor_are_visible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            missing = dashboard.audit_snapshot(path, True)
+            self.assertTrue(missing["warnings"])
+            expired = dashboard.audit_snapshot(path, True, "events-00000000000000000000.jsonl:1")
+            self.assertTrue(any("expired" in item for item in expired["warnings"]))
+
+    def test_connection_log_rejects_symlink_and_incomplete_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            segment = path / "events-00000000000000000000.jsonl"
+            target = path / "target"
+            target.write_text('{"id": 1}\n')
+            segment.symlink_to(target)
+            self.assertTrue(dashboard.audit_snapshot(path, True)["warnings"])
+            segment.unlink()
+            segment.write_text('{"id":')
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                dashboard.audit_events(path)
+
     def test_exact_listener_and_established_connections(self):
         self.assertEqual(dashboard.parse_connections(TCP, "192.9.200.249", 443), (True, 1))
         self.assertEqual(dashboard.parse_connections(TCP, "192.9.200.248", 443), (False, 0))
@@ -87,6 +136,15 @@ class MetricsTests(unittest.TestCase):
                     headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
                     self.assertIn(b"200 OK", headers)
                     self.assertEqual(json.loads(body)["listener"], "127.0.0.1:8080")
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.connect(str(path))
+                        client.sendall(b"GET /api/connections HTTP/1.0\r\n\r\n")
+                        parts = []
+                        while chunk := client.recv(65536):
+                            parts.append(chunk)
+                    headers, body = b"".join(parts).split(b"\r\n\r\n", 1)
+                    self.assertIn(b"200 OK", headers)
+                    self.assertFalse(json.loads(body)["enabled"])
                     with socket.socket(socket.AF_UNIX) as client:
                         client.connect(str(path))
                         client.sendall(b"GET /logo-light.svg HTTP/1.0\r\n\r\n")

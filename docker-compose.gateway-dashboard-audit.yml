@@ -1,0 +1,6 @@
+services:
+  metrics:
+    environment:
+      DASHBOARD_AUDIT_ENABLED: "true"
+    volumes:
+      - ./app-gateway/audit-private/data:/var/lib/gateway-audit:ro

@@ -5,4 +5,5 @@ app-gateway/generated/
 app-gateway/backups/
 app-gateway/dashboard.env
 app-gateway/dashboard-private/
+app-gateway/audit-private/
 diagnostics/app-gateway-*

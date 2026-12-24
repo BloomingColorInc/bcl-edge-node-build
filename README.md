@@ -2,6 +2,10 @@
 
 > **READ FIRST:** Read through the entire document before attempting any of the steps so you understand the full workflow, prerequisites, and manual follow-up items. This guide assumes you will use SSH for remote management after the initial OS installation.
 
+> **Configuration warning:** Bootstrap, the operations menu, and legacy direct commands can overwrite matching
+> values in the repository `.env` with template defaults, including credentials. Back up `.env` securely and review
+> the [synchronization behavior](#repository-env-auto-initialization-and-sync) before running them.
+
 Operational quick procedures are also maintained in [RUNBOOKS.md](RUNBOOKS.md).
 
 ## Zero-Trust VPN Routing + Remote Access + System Monitoring Platform
@@ -38,12 +42,15 @@ High Availability is provided by retaining existing NetBird Routing Peers as sec
 
 ## Edge node architecture
 
-The diagram shows the documented node roles and their connections to AWS Triad; it is not a live service
-inventory. The poller, Portainer, gateway, and dashboard appear only when deployed, and host services depend on
-node configuration. For the reported Lombard gateway and dashboard deployment, see the
+The diagram shows the documented node roles and their connections to the AWS Triad and Internal-Apps VPCs; it is
+not a live service inventory. The poller, Portainer, gateway, and dashboard appear only when deployed, and host
+services depend on node configuration. For the reported Lombard gateway and dashboard deployment, see the
 [deployment snapshot](#internal-apps-gateway-optional).
+The Caddy ingress and internal applications run as custom Docker Compose stacks. Internal applications can use the
+internal AI Gateway to reach external AI provider APIs. In Triad, central LibreNMS, NetBox, and GLPI are part of a
+custom Docker Compose stack.
 
-![Edge node architecture: site LAN, gateway, monitoring, and management connections to AWS Triad via NetBird](img/edge-node-architecture.svg)
+![Edge node architecture: site LAN, gateway, monitoring, and management connections to AWS VPCs via NetBird](img/edge-node-architecture.svg)
 
 [Open or download the reusable SVG](img/edge-node-architecture.svg).
 
@@ -133,7 +140,7 @@ Installation choices:
 
 Network:
 
-* Configure initial networking (DHCP or Static IP)
+* Configure initial networking; a site-approved static IP is recommended for reliable remote access
 
 Storage:
 
@@ -157,7 +164,9 @@ netadmin
 
 Reboot.
 
-> **IMPORTANT:** During the OS installation, configure a static IP address for the edge node instead of DHCP. When the NetworkManager GUI is installed during bootstrap, the network interface will restart and DHCP will re-negotiate, resulting in a new IP address assignment. Using a static IP during initial installation prevents this disruption to remote access.
+> **IMPORTANT:** Prefer a site-approved static IP during OS installation. NetworkManager installation and
+> configuration during bootstrap can restart the network interface; DHCP may assign a different address and
+> interrupt remote access. Retain console access during networking changes.
 
 After the initial installation, SSH is available for remote management and for copying and pasting the commands in this guide from another machine.
 
@@ -226,7 +235,7 @@ Whether you use the menu or the direct script, the bootstrap process handles the
 * Portainer Server deployment
 * SNMP daemon installation for host polling
 * LibreNMS working directory creation
-* Baseline UFW rules for SSH and XRDP
+* UFW enablement and baseline SSH, XRDP, and Portainer rules unless disabled; review source restrictions separately
 
 ## Recommended: BloomingEdge CLI Menu
 
@@ -282,14 +291,18 @@ bash scripts/bootstrap-edge-node.sh
 
 ### Repository `.env` Auto-Initialization and Sync
 
-When either bootstrap path runs (`scripts/bootstrap-edge-node.sh` directly or through `scripts/edge-node-ops.sh`), the repository environment file is managed automatically:
+Bootstrap, the interactive operations menu, and direct `edge-node-ops.sh` commands other than `app-gateway` and
+`app-gateway-dashboard` synchronize the repository environment file before the requested action:
 
 * If `.env` is missing and `env_example.txt` exists, `.env` is created from `env_example.txt`.
 * If `.env` already exists, keys from `env_example.txt` are merged into `.env`.
-* Updated keys in `env_example.txt` replace matching keys in `.env`.
+* Every matching key in `.env` is replaced by the corresponding line from `env_example.txt`, even when the template
+  has not changed. This includes locally configured credentials and site-specific values.
 * New keys in `env_example.txt` are appended to `.env`.
 
-This keeps required environment variables aligned with template changes while preserving the rest of your local `.env` content.
+> **WARNING:** Back up `.env` securely and review it after any of these commands. Matching local values are not
+> preserved. The direct gateway and dashboard command paths bypass this synchronization; their interactive menus
+> reached from the main menu do not. Do not rely on the automatic merge to preserve credentials.
 
 Each bootstrap run now logs full output to:
 
@@ -353,20 +366,23 @@ bash scripts/bootstrap-edge-node.sh
 
 Defaults:
 
-* `EDGE_ADMIN_USER=netadmin`
+* `EDGE_ADMIN_USER=${SUDO_USER:-netadmin}` when unset
 * `NETBIRD_SETUP_KEY=<setup-key>` for unattended NetBird enrollment
-* `NETBIRD_HOSTNAME=bcl-edge-lom-01` or `bcl-edge-lou-01`
+* `NETBIRD_HOSTNAME` defaults to the current short hostname
 * `INSTALL_DESKTOP=yes`
 * `INSTALL_PORTAINER=yes`
 * `CONFIGURE_UFW=yes`
 * `ENABLE_FULL_UPGRADE=yes` (runs `apt-get upgrade` only within the current Ubuntu release; it does not perform `do-release-upgrade`)
 * `REPAIR_MODE=no` (set to `yes` for emergency repair re-application)
-* `FORCE_NETBIRD_REENROLL=no` (set to `yes` to force `netbird down` then `netbird up`)
-* `FORCE_PORTAINER_REDEPLOY=no` (set to `yes` to recreate the Portainer agent container)
+* `FORCE_NETBIRD_REENROLL=no` (with a setup key, set to `yes` to run `netbird down` then `netbird up`)
+* `FORCE_PORTAINER_REDEPLOY=no` (set to `yes` to recreate the standalone Portainer Server container)
 
 ## Tertiary: Direct CLI Commands
 
-Beyond bootstrap provisioning, `scripts/edge-node-ops.sh` supports direct command invocation for non-interactive workflows, monitoring, and troubleshooting. This is ideal for automation, cron jobs, CI/CD pipelines, and remote diagnostics over SSH.
+Beyond bootstrap provisioning, `scripts/edge-node-ops.sh` supports direct command invocation for monitoring and
+troubleshooting. Some actions, including `poller-deploy`, still prompt for input. Direct commands other than gateway
+and dashboard commands also perform the `.env` synchronization described above; account for this before using
+them in automation or cron.
 
 ### Interactive Menu (Default)
 
@@ -395,7 +411,7 @@ Aliases: `health`
 Output includes:
 * systemd service states (docker, netbird, chrony, snmpd, xrdp)
 * Running Docker containers
-* Portainer agent status
+* Portainer Server container status
 * LibreNMS poller container status
 * NetBird peer state
 
@@ -458,6 +474,9 @@ Collect comprehensive XFCE desktop, Chrome, and display configuration diagnostic
 bash scripts/edge-node-ops.sh diagnostics
 ```
 
+This action attempts to launch the default browser at `https://example.com` and Chrome at `about:blank`; it is not
+passive. Run it only when those local browser launches are acceptable.
+
 Aliases: `desktop-diagnostics`
 
 Report file location: `diagnostics/desktop-chrome-diagnostics-YYYYmmdd-HHMMSS.log`
@@ -488,7 +507,9 @@ Aliases:
 * `--poller-group <number>`
 * `-g <number>`
 
-If omitted, the default poller group is `1`.
+This command still starts the interactive deployment prompts. Enter the desired group at the **Poller group**
+prompt, even when passing `--poller-group`: if the prompt is left blank, the script uses `LIBRENMS_POLLER_GROUP`
+from the invoking environment (default `1`), not necessarily the value passed on the command line.
 
 ### Internal Apps Gateway (optional)
 
@@ -603,12 +624,14 @@ docker build --platform linux/amd64 -t bcl-app-gateway-test:local -f Dockerfile.
 APP_GATEWAY_TEST_IMAGE=bcl-app-gateway-test:local bash tests/test-app-gateway-privileged.sh --yes
 ```
 
-An optional Docker integration test requires the locally built image, Docker Compose, OpenSSL, curl, and free
+An optional Docker integration test requires the locally built images, Docker Compose, OpenSSL, curl, and free
 loopback TCP ports `18443`/`18444`. It starts a temporary TLS upstream and isolated test Compose project; run it
-only when that local activity is acceptable:
+only when that local activity is acceptable. Build the collector test image separately:
 
 ```bash
-bash tests/test-app-gateway-integration.sh --yes
+docker build -t bcl-gateway-audit-test:local -f Dockerfile.gateway-audit .
+APP_GATEWAY_TEST_IMAGE=bcl-app-gateway-test:local APP_GATEWAY_AUDIT_TEST_IMAGE=bcl-gateway-audit-test:local \
+  bash tests/test-app-gateway-integration.sh --yes
 ```
 
 No firewall, DNS, DHCP, or NetBird policy is changed automatically. Local DNS overrides, host firewall source
@@ -620,7 +643,10 @@ general bootstrap or repair mode as part of gateway deployment.
 A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
 traffic history. It runs in its own `edge-app-gateway-dashboard` Compose project, uses a local password and
 certificate, and does not change or restart the gateway. The dark theme is the default; the light/dark switch
-remembers the preference in the browser.
+remembers the preference in the browser. Optional connection logging displays recent client endpoints, SNI
+hostnames, and route outcomes in the authenticated dashboard. It is disabled by default and requires explicit
+gateway and dashboard redeployment; see the [connection logging runbook](RUNBOOKS.md#optional-connection-logging).
+Validate the new integration on an approved isolated host before production use.
 
 Samples are taken every five seconds and kept in memory for up to 30 minutes. Connection counts match the configured
 local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
@@ -780,17 +806,27 @@ During deployment, provide the AWS Triad LibreNMS backend values:
 
 * `DB_HOST` / `DB_PORT`
 * `DB_NAME` / `DB_USER` / `DB_PASSWORD`
-* `REDIS_HOST` / `REDIS_PORT` (`REDIS_HOST` can be left blank to reuse `DB_HOST` when Redis is on the same server)
+* `REDIS_HOST` / `REDIS_PORT` (a blank host uses the configured Redis default, not a separately entered `DB_HOST`)
 * `RRDCACHED endpoint` (defaults to `<central-host>:42217`)
 * `Poller group` (default `1`)
 
-Environment defaults for deploy/redeploy:
+Environment defaults for deploy/redeploy must be exported by the invoking shell; the operations script does not
+source the repository `.env`:
 
-* `LIBRENMS_POLLER_CENTRAL_HOST` sets the shared central Triad hostname for DB/Redis defaults.
+* `LIBRENMS_POLLER_CENTRAL_HOST` sets the shared central Triad hostname for DB/Redis defaults unless their specific
+  host variables are set. If Redis is on the entered DB host, enter the same hostname at the Redis prompt.
 * `LIBRENMS_POLLER_RRDCACHED_ENDPOINT` overrides the default RRDCACHED endpoint.
-* `LIBRENMS_RRDCACHED_ENDPOINT` is required for compose stack actions (`up/restart/pull`) and is exported by `edge-node-ops.sh`.
+* `LIBRENMS_POLLER_GROUP` supplies the group used when the group prompt is left blank; the default is `1`.
+* Despite the template entries, `LIBRENMS_POLLER_DB_PORT` and `LIBRENMS_POLLER_REDIS_PORT` do not set the
+  interactive port defaults; enter non-default ports at the prompts.
+* `LIBRENMS_RRDCACHED_ENDPOINT` is required by the optional local Compose stack. The operations script supplies a
+  default for its own Compose calls, but direct `docker compose` commands must obtain it from `.env` or the environment.
 
-The CLI menu builds the pinned local LibreNMS NRPE image (`bcl-librenms:26.3.1-nrpe` by default) and creates a poller container (`librenms-dispatcher-agent` by default) with distributed dispatcher mode enabled. The image is based on LibreNMS `26.3.1` and includes `nrpe-plugin` `4.1.1-r0`.
+The wizard builds the pinned local LibreNMS NRPE image (`bcl-librenms:26.3.1-nrpe` by default) and creates a poller
+container (`librenms-dispatcher-agent` by default) with distributed dispatcher mode enabled. It may initialize
+`/opt/librenms/.env` and replace an existing poller container after confirmation. The image is based on LibreNMS
+`26.3.1` and includes `nrpe-plugin` `4.1.1-r0`. The wizard's text saying a blank Redis host reuses the entered
+`DB_HOST` is inaccurate; check the Redis prompt value explicitly.
 
 ## Poller Group Assignment Standard
 
@@ -862,28 +898,34 @@ If UFW is enabled, allow SNMP from the same subnet only:
 sudo ufw allow from <netbird-subnet> to any port 161 proto udp
 ```
 
-The repository includes a Docker Compose stack for:
+### Optional local LibreNMS stack
+
+The repository includes a separate, optional `local-stack` Compose profile for:
 
 * LibreNMS (`librenms`)
 * LibreNMS dispatcher (`dispatcher`)
 * MariaDB (`db`)
 * Redis (`redis`)
-* Portainer Server (`portainer`)
 
-Set strong credentials and host values in the repository `.env` before launching the stack.
+This profile uses its own local database and Redis; it is not the recommended distributed poller deployment above.
+Portainer Server is deployed separately by bootstrap, not by this Compose file. The local stack still requires a
+central Triad `LIBRENMS_RRDCACHED_ENDPOINT`. Review the topology, credentials, exposed port, and available resources
+before enabling it.
 
-If `.env` does not exist yet, run either bootstrap path once and it will be created from `env_example.txt` automatically.
+If `.env` does not exist, copy `env_example.txt` to `.env`, restrict its permissions, and set strong credentials and
+the approved RRDCached endpoint. Bootstrap or a non-gateway operations command can later overwrite matching values,
+as described in [Repository `.env` Auto-Initialization and Sync](#repository-env-auto-initialization-and-sync).
 
 Then start the stack from the repository root:
 
 ```bash
-sudo -E docker compose up -d
+sudo docker compose --profile local-stack up -d --build
 ```
 
 Verify:
 
 ```bash
-docker compose ps
+docker compose --profile local-stack ps
 docker ps --filter name=portainer
 systemctl status snmpd
 ```
@@ -893,10 +935,12 @@ Use LibreNMS to add this node as a polled device after SNMP is reachable over Ne
 How this communicates with AWS Triad:
 
 1. NetBird creates the encrypted overlay between this edge node and the AWS Triad environment.
-2. Portainer Server listens on ports `9000` and `9443` on this node, and operators in AWS Triad connect to the Portainer web UI over the NetBird network for remote container operations.
-3. The local LibreNMS services (`librenms`, `dispatcher`, `db`, `redis`) run on this node and monitor local devices through SNMP.
-4. In distributed monitoring deployments, polling data and coordination traffic are exchanged with AWS Triad services over NetBird instead of exposing services directly to the public internet.
-5. Operational access (SSH, Portainer, monitoring traffic) should be restricted to NetBird-managed addresses and groups.
+2. The bootstrap-deployed standalone Portainer Server publishes ports `9000` and `9443` on this node. Authorized
+   operators can reach its HTTPS UI over the LAN or NetBird, subject to site firewall and access policy.
+3. If explicitly enabled, the optional local LibreNMS services (`librenms`, `dispatcher`, `db`, `redis`) run on
+   this node. Their local database is separate from the distributed poller's central Triad backend.
+4. The recommended distributed poller exchanges coordination and graph data with Triad services over NetBird.
+5. Restrict operational access (SSH, Portainer, monitoring traffic) to approved management sources.
 
 AWS Triad configuration steps:
 
@@ -908,13 +952,15 @@ AWS Triad configuration steps:
   * Any additional monitoring ports used by your standards
 3. Do not publish these management services to public internet paths; use NetBird overlay addressing as the primary path.
 
-Portainer in AWS to BloomingEdge:
+Access the standalone Portainer Server:
 
-1. In AWS Portainer, create or select the target environment group for edge sites.
-2. Connect to each BloomingEdge node using its NetBird IP or DNS name on port `9443` for HTTPS or `9000` for HTTP if you have intentionally enabled that path.
-3. Tag environments by site, role, and lifecycle state (for example `lom`, `edge`, `primary`).
-4. Validate connectivity by confirming the Portainer UI loads and container inventory is visible.
-5. Use RBAC in Portainer so only approved operator roles can deploy or restart edge workloads.
+1. Open `https://<node-lan-or-netbird-ip>:9443` from an authorized management client.
+2. Validate the server certificate and sign in; confirm the local container inventory is visible.
+3. Restrict Portainer access and administrative permissions to approved operators. Port `9000` is also published by
+   bootstrap; do not rely on it unless its use is explicitly approved.
+
+The node runs Portainer Server, not a Portainer Agent. Its web UI port is not a Portainer Agent endpoint for
+registering the node in another Portainer Server.
 
 LibreNMS in AWS to BloomingEdge:
 
@@ -930,12 +976,19 @@ LibreNMS in AWS to BloomingEdge:
 
 # 12. Firewall
 
-The bootstrap script enables UFW and allows:
+When `CONFIGURE_UFW=yes` (the default), bootstrap enables UFW and attempts to allow:
 
 * SSH
 * TCP 3389 for XRDP
+* TCP 9000 and 9443 for Portainer
 
-Restrict management to NetBird.
+These are not source-restricted by the bootstrap rules. If either Portainer port already appears in UFW status,
+the script skips adding both Portainer rules, so verify each rule and actual service reachability. Review existing
+policy and obtain approval before narrowing access to authorized management sources. Docker-published ports can
+bypass ordinary UFW filtering; verify the effective Docker and network firewall policy rather than relying on UFW
+alone to restrict Portainer.
+
+LAN or NetBird management access depends on the approved site policy.
 
 If your site uses additional management services, add only the ports you actually need.
 
@@ -969,7 +1022,8 @@ sudo bash scripts/edge-node-ops.sh
 
 The menu provides high-level operations for:
 
-* Docker stack lifecycle (`up`, `down`, `restart`, `pull`, status, and logs)
+* LibreNMS distributed poller deployment, status, logs, and removal
+* Standalone Portainer container lifecycle and logs
 * NetBird peer operations (`status`, `up` with setup key, `down`, and service restart)
 * Quick node health checks for core services and containers
 * Optional Internal Apps Gateway operations (independent Compose project)
@@ -992,26 +1046,8 @@ Verify failover before you cut over production traffic.
 
 # Final Architecture
 
-AWS Triad
-↓
-BloomingEdge Overlay
-↓
-LOM Edge (Primary)
-↓
-LOU Edge (Primary)
+The Lombard and Louisville nodes are separate site peers, not a chain. Each connects through NetBird to the AWS
+Triad and Internal-Apps VPCs. Authorized administrators can reach host management over the LAN or NetBird, subject
+to site policy. Backup routing peers and their priorities are site-specific and should be verified in NetBird.
 
-Backups:
-
-* Raspberry Pi
-* Hyper-V VM
-
-Edge Services:
-
-* NetBird
-* LibreNMS
-* Portainer
-* Automation
-* XRDP
-* XFCE
-* SSH
-* Docker
+See the [architecture diagram](#edge-node-architecture) for optional services and traffic paths.

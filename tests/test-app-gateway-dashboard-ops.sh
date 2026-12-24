@@ -9,6 +9,7 @@ mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway/dashboard-private/tls" \
 cp "$SOURCE_ROOT/scripts/"{app-gateway-dashboard-ops.sh,app-gateway-ops.sh,edge-node-ops.sh,edge-node-ui.sh} "$TEST_ROOT/scripts/"
 touch "$TEST_ROOT/scripts/bootstrap-edge-node.sh"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard.yml" "$TEST_ROOT/"
+cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-audit.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/app-gateway/dashboard.env.example" "$TEST_ROOT/app-gateway/dashboard.env"
 printf 'test configuration\n' > "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile"
 touch "$TEST_ROOT/app-gateway/dashboard-private/tls/"{cert.pem,key.pem}
@@ -80,6 +81,26 @@ if dashboard status --unexpected >/dev/null 2>&1; then fail "status rejects opti
 if dashboard stop --wrong >/dev/null 2>&1; then fail "mutation rejects invalid option"; fi
 if MOCK_ENDPOINT=tcp://example:2375 dashboard status >/dev/null 2>&1; then fail "remote Docker endpoint accepted"; fi
 if MOCK_COMPOSE_FAIL=1 dashboard deploy --yes >/dev/null 2>&1; then fail "Compose error must propagate"; fi
+if [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]; then
+  cp "$TEST_ROOT/app-gateway/dashboard.env" "$TEST_ROOT/dashboard-before-audit.env"
+  sed -i "s/^DASHBOARD_UID=.*/DASHBOARD_UID=$(id -u)/; s/^DASHBOARD_GID=.*/DASHBOARD_GID=$(id -g)/" "$TEST_ROOT/app-gateway/dashboard.env"
+  printf ' APP_GATEWAY_AUDIT_ENABLED = true\nAPP_GATEWAY_AUDIT_UID=%s\nAPP_GATEWAY_AUDIT_GID=%s\n' \
+    "$(id -u)" "$(id -g)" > "$TEST_ROOT/app-gateway/gateway.env"
+  if dashboard validate >/dev/null 2>&1; then fail "missing audit data directory must fail validation"; fi
+  mkdir -p "$TEST_ROOT/app-gateway/audit-private/data"
+  chmod 700 "$TEST_ROOT/app-gateway/audit-private/data"
+  : > "$MOCK_LOG"
+  dashboard validate >/dev/null || fail "matching audit identity should validate"
+  grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "dashboard audit overlay"
+  printf 'APP_GATEWAY_AUDIT_ENABLED=false\n' >> "$TEST_ROOT/app-gateway/gateway.env"
+  if dashboard validate >/dev/null 2>&1; then fail "duplicate audit setting must fail validation"; fi
+  dashboard stop --yes >/dev/null || fail "invalid gateway configuration must not block dashboard stop"
+  sed -i '$d' "$TEST_ROOT/app-gateway/gateway.env"
+  sed -i 's/^APP_GATEWAY_AUDIT_UID=.*/APP_GATEWAY_AUDIT_UID=999999/' "$TEST_ROOT/app-gateway/gateway.env"
+  if dashboard validate >/dev/null 2>&1; then fail "mismatched audit identity must fail validation"; fi
+  rm "$TEST_ROOT/app-gateway/gateway.env"
+  cp "$TEST_ROOT/dashboard-before-audit.env" "$TEST_ROOT/app-gateway/dashboard.env"
+fi
 printf 'REPLACE_WITH_CADDY_BCRYPT_HASH\n' > "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile"
 : > "$MOCK_LOG"
 if dashboard deploy --yes >/dev/null 2>&1; then fail "placeholder deployment must fail"; fi
