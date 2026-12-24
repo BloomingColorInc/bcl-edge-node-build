@@ -14,6 +14,7 @@ printf 'test configuration\n' > "$TEST_ROOT/app-gateway/dashboard-private/Caddyf
 touch "$TEST_ROOT/app-gateway/dashboard-private/tls/"{cert.pem,key.pem}
 export MOCK_LOG="$TEST_ROOT/docker.log"
 export REAL_DOCKER="$(command -v docker || true)"
+export REAL_OPENSSL="$(command -v openssl)"
 cat > "$TEST_ROOT/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MOCK_LOG"
@@ -104,7 +105,16 @@ if command -v script >/dev/null 2>&1; then
 #!/usr/bin/env bash
 printf '1: lo inet 127.0.0.1/8\n1: lo inet 127.0.0.2/8\n'
 EOF
-    chmod +x "$TEST_ROOT/bin/ip"
+    cat > "$TEST_ROOT/bin/openssl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == req ]]; then
+  for arg in "$@"; do
+    [[ "$arg" != -quiet ]] || { printf 'req: Unknown option or message digest: quiet\n' >&2; exit 1; }
+  done
+fi
+exec "$REAL_OPENSSL" "$@"
+EOF
+    chmod +x "$TEST_ROOT/bin/ip" "$TEST_ROOT/bin/openssl"
     : > "$MOCK_LOG"
     if printf '127.0.0.1\n19443\nlo\ndashboard.test\n19443\n127.0.0.1\n127.0.0.2\n' \
       | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' deploy" /dev/null > "$TEST_ROOT/conflict-output" 2>&1; then

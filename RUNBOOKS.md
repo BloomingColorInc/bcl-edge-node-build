@@ -529,7 +529,8 @@ Run the CLI as the dedicated non-root dashboard owner, choose **Gateway Monitori
    recognizable existing bcrypt hash. It creates a bcrypt hash using the pinned, network-disabled Caddy container.
    The password is not placed in command arguments or configuration.
 4. Keeps an existing certificate matching the selected hostname unless replacement is requested. Otherwise it
-   creates a self-signed certificate locally. A new certificate must be trusted by authorized clients.
+   creates a self-signed certificate locally. OpenSSL may print key-generation progress. A new certificate must be
+   trusted by authorized clients.
 5. Shows the selected endpoints and asks for confirmation before generating or changing files or starting
    containers. It validates the generated Caddy configuration and certificate, saves protected backups under
    `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers.

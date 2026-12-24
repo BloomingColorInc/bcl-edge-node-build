@@ -278,7 +278,7 @@ wizard() {
     [[ "$password_hash" =~ ^\$2[aby]\$[0-9][0-9]\$[./A-Za-z0-9]{53}$ ]] || die "Caddy returned an invalid password hash"
   fi
   if [[ "$rotate_cert" == true ]]; then
-    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 -quiet \
+    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
       -keyout "$WIZARD_STAGE/tls/key.pem" -out "$WIZARD_STAGE/tls/cert.pem" \
       -subj '/CN=Gateway dashboard' -addext "subjectAltName=DNS:$hostname" \
       -addext 'basicConstraints=critical,CA:FALSE' \
