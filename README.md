@@ -652,6 +652,8 @@ Samples are taken every five seconds and kept in memory for up to 30 minutes. Co
 local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
 identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP requests.
 The header and footer remain visible while the dashboard content scrolls.
+The header identifies Lombard or Louisville from the configured gateway site code. Redeploy the dashboard after
+changing the site code; if it is unavailable or invalid, the dashboard displays **Site unavailable**.
 
 Open **Gateway Monitoring Dashboard** in the main menu (item 12), or the gateway menu (item 20), for status,
 deploy/redeploy, start, stop, restart, logs, and removal. The deployment wizard prompts for the listener, interface,
@@ -665,11 +667,11 @@ that selection, dashboard deployment remains separate.
 
 The following screenshots use **illustrative sample data**, not live gateway metrics:
 
-**Dark theme**
+**Dark theme — Lombard**
 
 ![Gateway monitoring dashboard in dark theme with sample metrics](img/gateway-dashboard-dark.png)
 
-**Light theme**
+**Light theme — Louisville**
 
 ![Gateway monitoring dashboard in light theme with sample metrics](img/gateway-dashboard-light.png)
 

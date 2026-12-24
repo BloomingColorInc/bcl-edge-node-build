@@ -29,6 +29,32 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_site_code_in_snapshot(self):
+        for code in ("LOM", "LOU", "OTHER"):
+            with self.subTest(code=code):
+                sampler = dashboard.Sampler("127.0.0.1", 8080, "lo", site_code=code)
+                self.assertEqual(sampler.snapshot()["site_code"], code)
+        self.assertIsNone(dashboard.Sampler("127.0.0.1", 8080, "lo").snapshot()["site_code"])
+        with self.assertRaisesRegex(ValueError, "Invalid dashboard site code"):
+            dashboard.Sampler("127.0.0.1", 8080, "lo", site_code="lom")
+
+    def test_main_passes_site_environment_to_sampler(self):
+        environment = {
+            "GATEWAY_LISTEN_IP": "127.0.0.1", "GATEWAY_LISTEN_PORT": "8080",
+            "GATEWAY_INTERFACE": "lo", "DASHBOARD_SITE_CODE": "LOM",
+        }
+        with (
+            mock.patch.dict(dashboard.os.environ, environment, clear=True),
+            mock.patch.object(dashboard, "Sampler") as sampler,
+            mock.patch.object(dashboard, "prepare_socket"),
+            mock.patch.object(dashboard.os, "umask"),
+            mock.patch.object(dashboard, "Server"),
+            mock.patch.object(dashboard.threading, "Thread"),
+            mock.patch.object(dashboard.Handler, "sampler"),
+        ):
+            dashboard.main()
+            sampler.assert_called_once_with("127.0.0.1", "8080", "lo", site_code="LOM")
+
     def test_connection_log_pagination_and_health(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -120,7 +146,7 @@ class MetricsTests(unittest.TestCase):
     def test_socket_is_private_and_http_routes_work(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metrics.sock"
-            sampler = dashboard.Sampler("127.0.0.1", 8080, "lo")
+            sampler = dashboard.Sampler("127.0.0.1", 8080, "lo", site_code="LOU")
             sampler.sample()
             dashboard.Handler.sampler = sampler
             with dashboard.Server(str(path), dashboard.Handler) as server:
@@ -141,6 +167,7 @@ class MetricsTests(unittest.TestCase):
                     headers, body = request("/api/metrics")
                     self.assertIn(b"200 OK", headers)
                     self.assertEqual(json.loads(body)["listener"], "127.0.0.1:8080")
+                    self.assertEqual(json.loads(body)["site_code"], "LOU")
                     headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])

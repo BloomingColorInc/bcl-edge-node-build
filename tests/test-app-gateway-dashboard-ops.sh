@@ -20,7 +20,7 @@ cat > "$TEST_ROOT/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MOCK_LOG"
 case "$*" in
-  info) exit 0 ;;
+  info) [[ "${MOCK_FORCE_SUDO:-0}" == 0 || "${MOCK_SUDO_ACTIVE:-0}" == 1 ]] ;;
   'context show') printf 'default\n' ;;
   'context inspect default --format {{.Endpoints.docker.Host}}') printf '%s\n' "${MOCK_ENDPOINT:-unix:///var/run/docker.sock}" ;;
   'compose version') exit 0 ;;
@@ -35,13 +35,29 @@ case "$*" in
     exit 0
     ;;
   compose*)
-    printf 'env uid=%s listener=%s project=%s orphans=%s\n' "${DASHBOARD_UID-unset}" "${GATEWAY_LISTEN_IP-unset}" "${COMPOSE_PROJECT_NAME-unset}" "${COMPOSE_REMOVE_ORPHANS-unset}" >> "$MOCK_LOG"
+    site=unset previous=""
+    for arg in "$@"; do
+      if [[ "$previous" == --env-file ]] && grep -q '^DASHBOARD_SITE_CODE=' "$arg"; then
+        site="$(sed -n 's/^DASHBOARD_SITE_CODE=//p' "$arg")"
+        printf 'site-file %s\n' "$arg" >> "$MOCK_LOG"
+      fi
+      previous="$arg"
+    done
+    printf 'env uid=%s listener=%s project=%s orphans=%s env_site=%s site=%s\n' "${DASHBOARD_UID-unset}" "${GATEWAY_LISTEN_IP-unset}" "${COMPOSE_PROJECT_NAME-unset}" "${COMPOSE_REMOVE_ORPHANS-unset}" "${DASHBOARD_SITE_CODE-unset}" "$site" >> "$MOCK_LOG"
     [[ "${MOCK_COMPOSE_FAIL:-0}" == 0 ]] || exit 1
     ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x "$TEST_ROOT/bin/docker"
+cat > "$TEST_ROOT/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == -A ]] || exit 1
+shift
+export MOCK_SUDO_ACTIVE=1
+exec "$@"
+EOF
+chmod +x "$TEST_ROOT/bin/sudo"
 export PATH="$TEST_ROOT/bin:/usr/bin:/bin"
 dashboard() { bash "$TEST_ROOT/scripts/edge-node-ops.sh" app-gateway-dashboard "$@"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -65,6 +81,36 @@ grep -Fq 'env uid=unset listener=unset project=unset orphans=unset' "$MOCK_LOG" 
 grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "redeploy rebuilds and recreates"
 if grep -Fq 'docker-compose.app-gateway.yml' "$MOCK_LOG"; then fail "dashboard cannot target gateway project"; fi
 unset DASHBOARD_UID GATEWAY_LISTEN_IP COMPOSE_PROJECT_NAME COMPOSE_REMOVE_ORPHANS
+
+: > "$MOCK_LOG"
+dashboard redeploy --yes > /dev/null 2> "$TEST_ROOT/site-warning"
+grep -q 'site=$' "$MOCK_LOG" || fail "missing site must not be passed through"
+grep -Fq 'Site unavailable' "$TEST_ROOT/site-warning" || fail "missing site warning"
+printf 'APP_GATEWAY_SITE_CODE=LOM\n' > "$TEST_ROOT/app-gateway/gateway.env"
+: > "$MOCK_LOG"
+DASHBOARD_SITE_CODE=LOU dashboard redeploy --yes > /dev/null
+grep -Fq 'env_site=unset site=LOM' "$MOCK_LOG" || fail "gateway site must override ambient dashboard site"
+site_file="$(sed -n 's/^site-file //p' "$MOCK_LOG" | tail -n 1)"
+[[ -n "$site_file" && ! -e "$site_file" ]] || fail "temporary site file must be removed after success"
+: > "$MOCK_LOG"
+if MOCK_COMPOSE_FAIL=1 dashboard redeploy --yes > /dev/null 2>&1; then fail "Compose error must propagate"; fi
+site_file="$(sed -n 's/^site-file //p' "$MOCK_LOG" | tail -n 1)"
+[[ -n "$site_file" && ! -e "$site_file" ]] || fail "temporary site file must be removed after failure"
+printf 'APP_GATEWAY_SITE_CODE=LOU\n' > "$TEST_ROOT/app-gateway/gateway.env"
+: > "$MOCK_LOG"
+MOCK_FORCE_SUDO=1 dashboard redeploy --yes > /dev/null
+grep -Fq 'site=LOU' "$MOCK_LOG" || fail "gateway site must survive sudo"
+printf 'APP_GATEWAY_SITE_CODE=LOM\nAPP_GATEWAY_SITE_CODE=LOU\n' > "$TEST_ROOT/app-gateway/gateway.env"
+: > "$MOCK_LOG"
+dashboard redeploy --yes > /dev/null 2> "$TEST_ROOT/site-warning"
+grep -q 'site=$' "$MOCK_LOG" || fail "duplicate site must not be passed through"
+grep -Fq 'Site unavailable' "$TEST_ROOT/site-warning" || fail "duplicate site warning"
+printf 'APP_GATEWAY_SITE_CODE=lom\n' > "$TEST_ROOT/app-gateway/gateway.env"
+: > "$MOCK_LOG"
+dashboard redeploy --yes > /dev/null 2> "$TEST_ROOT/site-warning"
+grep -q 'site=$' "$MOCK_LOG" || fail "invalid site must not be passed through"
+grep -Fq 'Site unavailable' "$TEST_ROOT/site-warning" || fail "invalid site warning"
+rm "$TEST_ROOT/app-gateway/gateway.env"
 
 for action in start stop restart; do
   : > "$MOCK_LOG"

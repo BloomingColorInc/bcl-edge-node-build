@@ -14,10 +14,14 @@ WIZARD_STAGE=""
 WIZARD_BACKUP=""
 WIZARD_ENABLE_AUDIT=false
 AUDIT_GATEWAY_DEPLOYED=false
+SITE_ENV_FILE=""
 declare -a DOCKER_CMD=()
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 cleanup_wizard() {
+  if [[ -n "$SITE_ENV_FILE" ]]; then
+    rm -f -- "$SITE_ENV_FILE"
+  fi
   if [[ -n "$WIZARD_STAGE" && -d "$WIZARD_STAGE" ]]; then
     rm -rf -- "$WIZARD_STAGE"
   fi
@@ -80,19 +84,33 @@ prepare_docker() {
 }
 
 run_compose() {
-  local -a audit_file=()
+  local -a audit_file=() site_file=()
+  local site_code="" result=0
   case "${1:-}" in
     up|config)
       if gateway_audit_enabled; then
         audit_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-audit.yml")
       fi
+      site_code="$(config_value "$REPO_ROOT/app-gateway/gateway.env" APP_GATEWAY_SITE_CODE)"
+      if [[ ! "$site_code" =~ ^[A-Z][A-Z0-9_-]{1,15}$ ]]; then
+        printf '%s\n' "WARNING: Gateway site code is missing, invalid, or duplicated; the dashboard will show Site unavailable." >&2
+        site_code=""
+      fi
+      SITE_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/gateway-dashboard-site.XXXXXXXX")" || die "Could not create temporary site configuration"
+      printf 'DASHBOARD_SITE_CODE=%s\n' "$site_code" > "$SITE_ENV_FILE" || die "Could not write temporary site configuration"
+      site_file=(--env-file "$SITE_ENV_FILE")
       ;;
   esac
-  env -u DASHBOARD_UID -u DASHBOARD_GID -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT \
+  env -u DASHBOARD_UID -u DASHBOARD_GID -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT -u DASHBOARD_SITE_CODE \
     -u GATEWAY_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
     -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
-    --env-file "$CONFIG_FILE" --file "$COMPOSE_FILE" "${audit_file[@]}" "$@"
+    --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "$@" || result=$?
+  if [[ -n "$SITE_ENV_FILE" ]]; then
+    rm -f -- "$SITE_ENV_FILE" || die "Could not remove temporary site configuration"
+    SITE_ENV_FILE=""
+  fi
+  return "$result"
 }
 
 require_config() {

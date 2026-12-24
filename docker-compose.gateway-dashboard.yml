@@ -22,6 +22,7 @@ services:
       GATEWAY_LISTEN_IP: "${GATEWAY_LISTEN_IP:?Set GATEWAY_LISTEN_IP}"
       GATEWAY_LISTEN_PORT: "${GATEWAY_LISTEN_PORT:?Set GATEWAY_LISTEN_PORT}"
       GATEWAY_INTERFACE: "${GATEWAY_INTERFACE:?Set GATEWAY_INTERFACE}"
+      DASHBOARD_SITE_CODE: "${DASHBOARD_SITE_CODE:-}"
     volumes:
       - ./app-gateway/dashboard-private/socket:/run/dashboard
   web:

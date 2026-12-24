@@ -90,6 +90,10 @@ function render(data) {
   current = data;
   const sample = data.history.at(-1);
   if (!sample) throw new Error("No samples available");
+  const siteCode = data.site_code;
+  const siteNames = {LOM: "Lombard", LOU: "Louisville"};
+  byId("site-label").textContent = typeof siteCode === "string" && /^[A-Z][A-Z0-9_-]{1,15}$/.test(siteCode)
+    ? `${siteNames[siteCode] || "Site"} · ${siteCode}` : "Site unavailable";
   const stale = Date.now() / 1000 - sample.time > data.interval_seconds * 3;
   const health = byId("health");
   health.textContent = stale || sample.listening === null ? "Unknown" : sample.listening ? "Listening" : "Not listening";
@@ -118,6 +122,7 @@ async function refresh() {
     byId("error").textContent = `Dashboard metrics unavailable: ${error.message}`;
     byId("health").textContent = "Unknown";
     byId("health").className = "value unknown";
+    byId("site-label").textContent = "Site unavailable";
     byId("updated").textContent = "Update failed";
     for (const id of ["connections", "rx", "tx"]) byId(id).textContent = "—";
   }

@@ -557,6 +557,11 @@ Run the CLI as the dedicated non-root dashboard owner, choose **Gateway Monitori
    `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers. If logging
    was selected, it also preflights, configures, builds, validates, and deploys the gateway and collector first.
 
+On dashboard deployment, the CLI reads `APP_GATEWAY_SITE_CODE` from `app-gateway/gateway.env` and passes only
+that value to the metrics container. The header identifies `LOM` as Lombard and `LOU` as Louisville; other valid
+codes appear as codes. A missing, invalid, or duplicate site code produces a warning and **Site unavailable**.
+Redeploy the dashboard after changing the gateway site code. Start or restart alone does not refresh it.
+
 The wizard prints the certificate's SHA-256 fingerprint and its path. Securely distribute **only** `cert.pem` to
 authorized clients, verify its fingerprint through an independent channel, and install it in the appropriate
 client/browser trust store. The browser URL must use the chosen hostname and port, and DNS must resolve that
@@ -589,6 +594,9 @@ Edit `app-gateway/dashboard.env`: set `DASHBOARD_UID` and `DASHBOARD_GID` to the
 `GATEWAY_INTERFACE` to the host interface to monitor, e.g. `wt0` for NetBird traffic. These settings are
 independent of `gateway.env`; update and reapply the dashboard if the gateway listener or interface changes.
 The interface counters include all traffic on that interface, not just gateway traffic.
+The dashboard CLI obtains the site code separately as described above. If invoking Docker Compose directly
+instead of the CLI, set `DASHBOARD_SITE_CODE` in `dashboard.env` to the gateway's site code before recreating the
+dashboard; leave it unset to display **Site unavailable**. The CLI ignores this setting in favor of `gateway.env`.
 
 Edit `app-gateway/dashboard-private/Caddyfile`: replace the example hostname and port, and replace **both**
 example addresses after `bind` with this node's assigned LAN and NetBird IPv4 addresses. Never use `0.0.0.0` or

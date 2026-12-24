@@ -66,14 +66,17 @@ def parse_interface(text, interface):
 
 
 class Sampler:
-    def __init__(self, address, port, interface, proc=Path("/proc/net")):
+    def __init__(self, address, port, interface, proc=Path("/proc/net"), site_code=""):
         self.address = str(ipaddress.IPv4Address(address))
         self.port = int(port)
         if not 1 <= self.port <= 65535:
             raise ValueError("Gateway port must be between 1 and 65535")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface):
             raise ValueError("Invalid interface name")
+        if site_code and not re.fullmatch(r"[A-Z][A-Z0-9_-]{1,15}", site_code):
+            raise ValueError("Invalid dashboard site code")
         self.interface = interface
+        self.site_code = site_code
         self.proc = proc
         self.history = deque(maxlen=HISTORY_LIMIT)
         self.previous = None
@@ -116,6 +119,7 @@ class Sampler:
         return {
             "listener": f"{self.address}:{self.port}",
             "interface": self.interface,
+            "site_code": self.site_code or None,
             "interval_seconds": INTERVAL,
             "history": history,
         }
@@ -295,7 +299,10 @@ def prepare_socket(path):
 
 
 def main():
-    sampler = Sampler(os.environ["GATEWAY_LISTEN_IP"], os.environ["GATEWAY_LISTEN_PORT"], os.environ["GATEWAY_INTERFACE"])
+    sampler = Sampler(
+        os.environ["GATEWAY_LISTEN_IP"], os.environ["GATEWAY_LISTEN_PORT"], os.environ["GATEWAY_INTERFACE"],
+        site_code=os.environ.get("DASHBOARD_SITE_CODE", ""),
+    )
     prepare_socket(SOCKET_PATH)
     os.umask(0o077)
     Handler.sampler = sampler
