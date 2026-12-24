@@ -207,8 +207,9 @@ Portainer, UFW, and other existing edge services.
    Preflight does not install tools, change routes, restart NetBird/Docker, or edit firewall rules. It requires the
    AWS route to use the host NetBird `wt*` interface and probes TCP/443 with a five-second timeout. Stop if route
    selection is not the expected overlay path, the listener is occupied, or required services are unhealthy.
-   The UFW status check uses `sudo -A` when run by a non-root user. If sudo requires authentication, configure an
-   available askpass helper; an unavailable helper or denied authorization remains a warning, not a firewall change.
+   The UFW status check uses `sudo -A` when run by a non-root user. In an interactive terminal it uses
+   `systemd-ask-password` if `SUDO_ASKPASS` is unset; otherwise it uses the configured sudo askpass helper.
+   An unavailable helper or denied authorization remains a warning, not a firewall change.
    Run the CLI as the configured audit-directory owner rather than running the entire CLI as root.
    Baseline files are written under `diagnostics/` with mode `600`; they include internal network and container
    state and must not be committed or shared outside approved channels.

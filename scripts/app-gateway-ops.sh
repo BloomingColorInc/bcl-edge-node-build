@@ -657,7 +657,11 @@ ufw_status() {
   if ((EUID == 0)); then
     ufw status verbose
   elif command_exists sudo; then
-    sudo -A ufw status verbose
+    if [[ -t 0 && -z "${SUDO_ASKPASS:-}" ]] && command_exists systemd-ask-password; then
+      SUDO_ASKPASS="$SCRIPT_DIR/gateway-tty-askpass.sh" sudo -A ufw status verbose
+    else
+      sudo -A ufw status verbose
+    fi
   else
     printf '%s\n' "sudo is unavailable; UFW status requires root privileges." >&2
     return 1
@@ -665,7 +669,7 @@ ufw_status() {
 }
 
 preflight() {
-  local failures=0 warnings=0 route="" threshold compose_config ufw_output
+  local failures=0 warnings=0 route="" threshold compose_config
   validate_config || return 1
   if ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/"; then
     check_result PASS "Listener address is assigned to this host."
@@ -738,10 +742,7 @@ preflight() {
     ((failures += 1))
   fi
   if command_exists ufw; then
-    if ufw_output="$(ufw_status 2>&1)"; then
-      printf '%s\n' "$ufw_output" | sed 's/^/INFO  /'
-    else
-      [[ -z "$ufw_output" ]] || printf '%s\n' "$ufw_output" | sed 's/^/INFO  /'
+    if ! ufw_status | sed 's/^/INFO  /'; then
       check_result WARN "UFW status could not be read; check sudo authorization and askpass configuration."
       ((warnings += 1))
     fi

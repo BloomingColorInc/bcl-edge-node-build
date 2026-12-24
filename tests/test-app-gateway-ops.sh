@@ -12,6 +12,7 @@ MOCK_SUDO_LOG="$TEST_ROOT/mock-sudo.log"
 MOCK_CURL_LOG="$TEST_ROOT/mock-curl.log"
 export MOCK_UFW_RULES MOCK_SUDO_LOG MOCK_CURL_LOG
 cp "$SOURCE_ROOT/scripts/app-gateway-ops.sh" "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/scripts/gateway-tty-askpass.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ops.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/scripts/edge-node-ui.sh" "$TEST_ROOT/scripts/"
 cp "$SOURCE_ROOT/app-gateway/applications.conf" "$TEST_ROOT/app-gateway/"
@@ -35,9 +36,13 @@ cat > "$TEST_ROOT/mock-bin/sudo" <<'EOF'
 if [[ "${1:-}" == "-A" ]]; then
   shift
   printf 'askpass %s\n' "$*" >> "$MOCK_SUDO_LOG"
+  printf 'helper %s\n' "${SUDO_ASKPASS:-unset}" >> "$MOCK_SUDO_LOG"
   if [[ "${MOCK_SUDO_DENIED:-}" == "1" ]]; then
     printf 'sudo authorization denied\n' >&2
     exit 1
+  fi
+  if [[ "${MOCK_SUDO_REQUIRE_TTY_HELPER:-}" == "1" ]]; then
+    [[ "$("$SUDO_ASKPASS" 'Fixture prompt' </dev/null)" == fixture-response ]] || exit 1
   fi
 fi
 if [[ "${1:-}" == "-v" ]]; then
@@ -49,6 +54,11 @@ if [[ "${1:-}" == "ufw" ]]; then
   exec ufw "$@"
 fi
 exit 1
+EOF
+cat > "$TEST_ROOT/mock-bin/systemd-ask-password" <<'EOF'
+#!/usr/bin/env bash
+[[ -t 0 ]] || exit 1
+printf 'fixture-response\n'
 EOF
 cat > "$TEST_ROOT/mock-bin/ip" <<'EOF'
 #!/usr/bin/env bash
@@ -98,7 +108,8 @@ shift
 exec "$@"
 EOF
 chmod +x "$TEST_ROOT/mock-bin/docker" "$TEST_ROOT/mock-bin/sudo" "$TEST_ROOT/mock-bin/ip" \
-  "$TEST_ROOT/mock-bin/ufw" "$TEST_ROOT/mock-bin/curl" "$TEST_ROOT/mock-bin/openssl" "$TEST_ROOT/mock-bin/timeout"
+  "$TEST_ROOT/mock-bin/ufw" "$TEST_ROOT/mock-bin/curl" "$TEST_ROOT/mock-bin/openssl" \
+  "$TEST_ROOT/mock-bin/timeout" "$TEST_ROOT/mock-bin/systemd-ask-password"
 export PATH="$TEST_ROOT/mock-bin:/usr/bin:/bin"
 
 gateway() { bash "$TEST_ROOT/scripts/app-gateway-ops.sh" "$@"; }
@@ -238,6 +249,15 @@ if ((EUID != 0)); then
   grep -Fxq 'Status: active' <<< "$ufw_output" || fail_test "preflight should show the UFW status"
   grep -Fxq 'askpass ufw status verbose' "$MOCK_SUDO_LOG" \
     || fail_test "preflight must elevate only the read-only UFW status command"
+  env -u SUDO_ASKPASS MOCK_SUDO_REQUIRE_TTY_HELPER=1 /usr/bin/timeout 10 script -qec \
+    "bash -c 'source \"\$1/scripts/app-gateway-ops.sh\"; ufw_status' _ '$TEST_ROOT'" /dev/null \
+    > "$TEST_ROOT/ufw-tty-output" 2>&1 || fail_test "terminal UFW check must use the tty askpass helper"
+  grep -Fxq "helper $TEST_ROOT/scripts/gateway-tty-askpass.sh" "$MOCK_SUDO_LOG" \
+    || fail_test "terminal UFW check must select the bundled helper"
+  SUDO_ASKPASS=/custom/askpass bash -c 'source "$1/scripts/app-gateway-ops.sh"; ufw_status' _ "$SOURCE_ROOT" >/dev/null \
+    || fail_test "configured askpass helper should be accepted"
+  grep -Fxq 'helper /custom/askpass' "$MOCK_SUDO_LOG" \
+    || fail_test "preflight must preserve a configured askpass helper"
   if MOCK_SUDO_DENIED=1 bash -c 'source "$1/scripts/app-gateway-ops.sh"; ufw_status' _ "$SOURCE_ROOT" \
     >"$TEST_ROOT/ufw-denied-output" 2>&1; then
     fail_test "denied UFW status authorization must not report success"
@@ -270,7 +290,7 @@ EOF
     || fail_test "preflight should display elevated UFW status"
   ! grep -Fq 'UFW status could not be read' <<< "$preflight_output" \
     || fail_test "successful elevated UFW status must not warn"
-  preflight_output="$(MOCK_SUDO_DENIED=1 bash "$TEST_ROOT/mock-preflight.sh" "$SOURCE_ROOT")"
+  preflight_output="$(MOCK_SUDO_DENIED=1 bash "$TEST_ROOT/mock-preflight.sh" "$SOURCE_ROOT" 2>&1)"
   grep -Fq 'sudo authorization denied' <<< "$preflight_output" \
     || fail_test "preflight must display UFW authorization failures"
   grep -Fq 'WARN  UFW status could not be read' <<< "$preflight_output" \
