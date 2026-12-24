@@ -562,11 +562,13 @@ that value to the metrics container. The header identifies `LOM` as Lombard and 
 codes appear as codes. A missing, invalid, or duplicate site code produces a warning and **Site unavailable**.
 Redeploy the dashboard after changing the gateway site code. Start or restart alone does not refresh it.
 
-The wizard prints the certificate's SHA-256 fingerprint and its path. Securely distribute **only** `cert.pem` to
+For the default self-signed certificate, the wizard prints its SHA-256 fingerprint and path. Securely distribute **only** `cert.pem` to
 authorized clients, verify its fingerprint through an independent channel, and install it in the appropriate
 client/browser trust store. The browser URL must use the chosen hostname and port, and DNS must resolve that
 hostname to the appropriate LAN or NetBird address. Do not bypass TLS verification. A replacement certificate
 requires clients to trust the new certificate. Plan renewal before the certificate's 365-day expiration.
+If the dashboard has been switched to the local CA below, the wizard preserves that CA and Caddy manages the
+dashboard server certificate instead.
 
 If deployment fails after the configuration is saved, the files remain in place and the CLI reports the backup
 location. Inspect dashboard status and logs; restore the needed files from that protected backup and explicitly
@@ -574,6 +576,52 @@ redeploy if necessary. A failed Compose deployment can leave dashboard container
 roll back automatically. If logging setup fails, gateway configuration or images may also have changed; check the
 reported gateway backup and status. If the gateway was already redeployed, logging may be active even if dashboard
 deployment failed. Do not assume either project was rolled back.
+
+### Local dashboard CA and client trust
+
+The existing self-signed setup remains unchanged until an operator chooses **Enable local dashboard CA** (item 11)
+in the dashboard menu. As the configured non-root dashboard owner, choose that action and confirm. It validates
+the new configuration, creates a separate local CA, backs up the old configuration, and recreates only the
+dashboard web container. Existing connections to that container are interrupted. The previous self-signed
+certificate remains in the protected TLS directory. This does not change DNS, NetBird, firewall rules, the gateway,
+or workstation trust. A custom Caddyfile that does not contain the standard file-based TLS directive is rejected
+instead of being silently rewritten. Direct interactive command:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard enable-local-ca
+```
+
+Menu item 12, or `bash scripts/edge-node-ops.sh app-gateway-dashboard show-local-ca`, displays the public root
+certificate path, SHA-256 fingerprint, and expiration. Securely transfer **only** `root.crt` to each authorized
+workstation; never transfer `root.key`, the Caddy data directory, or the private configuration. Verify the
+fingerprint through an independent trusted channel. On each Ubuntu workstation, using a trusted copy of this
+repository and the workstation user account, open the dashboard menu and select **Trust a dashboard CA on this
+workstation** (item 13). This action does not require the dashboard to be deployed on the workstation. Or run:
+
+```bash
+bash scripts/edge-node-ops.sh app-gateway-dashboard trust-local-ca /path/to/received/root.crt
+```
+
+The script requires `openssl`, `sudo`, `update-ca-certificates`, and `certutil` (`libnss3-tools`); install missing
+packages separately. It requires the independently verified fingerprint and confirmation before installing the CA
+into the system store and the user's standard and existing Snap Chromium NSS locations. Fully quit and restart
+Chromium, then connect using the configured dashboard hostname and port. Browser or enterprise policies may
+override these trust stores; verify HTTPS and login on each client. The script does not configure DNS or NetBird.
+If a later NSS operation fails, system trust may already have changed; the error identifies this partial state.
+
+Trusting a CA permits it to issue certificates for other hostnames, not just this dashboard. Protect
+`app-gateway/dashboard-private/caddy-data` and its backups as signing-key material; use a different CA for each
+gateway. Caddy automatically renews the short-lived server and intermediate certificates while running. The root
+is pinned and is **not** automatically replaced: monitor its displayed expiration and plan a deliberate CA
+rotation and client reinstallation. Back up the entire private Caddy data directory and fingerprint file securely.
+The CLI refuses to start, restart, or redeploy if its root or matching key is missing or its fingerprint changes;
+the pinned Caddy configuration also fails rather than silently creating a new root. External Docker operations
+and filesystem changes bypass CLI checks. If a CA is compromised, remove its trust from every client and replace it.
+
+If migration reports a failure after saving configuration, it reports the protected backup directory. Inspect
+dashboard status and logs; restore `dashboard.env` and `Caddyfile` from that backup and explicitly redeploy if
+necessary. The new CA data may remain for investigation, and must be resolved before retrying migration. No
+automatic rollback is claimed.
 
 ### Manual preparation (optional)
 

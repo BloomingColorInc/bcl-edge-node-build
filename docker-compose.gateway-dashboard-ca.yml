@@ -1,0 +1,10 @@
+services:
+  web:
+    environment:
+      XDG_DATA_HOME: /data
+    volumes:
+      - type: bind
+        source: ./app-gateway/dashboard-private/caddy-data
+        target: /data
+        bind:
+          create_host_path: false

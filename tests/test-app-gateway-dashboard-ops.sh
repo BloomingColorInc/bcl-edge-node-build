@@ -7,8 +7,10 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway/dashboard-private/tls" \
   "$TEST_ROOT/app-gateway/dashboard-private/socket" "$TEST_ROOT/bin"
 cp "$SOURCE_ROOT/scripts/"{app-gateway-dashboard-ops.sh,app-gateway-ops.sh,edge-node-ops.sh,edge-node-ui.sh} "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/scripts/trust-gateway-dashboard-ca.sh" "$TEST_ROOT/scripts/"
 touch "$TEST_ROOT/scripts/bootstrap-edge-node.sh"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard.yml" "$TEST_ROOT/"
+cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-ca.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-audit.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/app-gateway/dashboard.env.example" "$TEST_ROOT/app-gateway/dashboard.env"
 printf 'test configuration\n' > "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile"
@@ -41,6 +43,17 @@ case "$*" in
   run*validate*)
     [[ "${MOCK_CADDY_VALIDATE_FAIL:-0}" == 0 ]] || exit 1
     if [[ "${DASHBOARD_TEST_REAL_CADDY:-0}" == 1 ]]; then exec "$REAL_DOCKER" "$@"; fi
+    if [[ -n "${MOCK_CA_SOURCE:-}" ]]; then
+      previous=""
+      for arg in "$@"; do
+        if [[ "$previous" == -v && "$arg" == *:/data ]]; then
+          target="${arg%:/data}/caddy/pki/authorities/local"
+          mkdir -p "$target"
+          cp "$MOCK_CA_SOURCE/root.crt" "$MOCK_CA_SOURCE/root.key" "$target/"
+        fi
+        previous="$arg"
+      done
+    fi
     exit 0
     ;;
   compose*)
@@ -374,5 +387,90 @@ EOF
     grep -Fxq 'deploy --yes' "$MOCK_GATEWAY_LOG" || fail "first wizard gateway deploy"
     grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-audit.yml" "$MOCK_LOG" || fail "first wizard audit dashboard overlay"
   fi
+fi
+if command -v script >/dev/null 2>&1 && [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]; then
+  mkdir -p "$TEST_ROOT/ca-source"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Test dashboard CA' \
+    -addext 'basicConstraints=critical,CA:TRUE' -keyout "$TEST_ROOT/ca-source/root.key" \
+    -out "$TEST_ROOT/ca-source/root.crt" >/dev/null 2>&1
+  chmod 600 "$TEST_ROOT/ca-source/root.key"
+  export MOCK_CA_SOURCE="$TEST_ROOT/ca-source"
+  cp "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" "$TEST_ROOT/pre-ca-caddy"
+  cp "$TEST_ROOT/app-gateway/dashboard.env" "$TEST_ROOT/pre-ca-env"
+  : > "$MOCK_LOG"
+  if printf 'n\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-local-ca" /dev/null > "$TEST_ROOT/ca-cancel" 2>&1; then
+    fail "CA migration cancellation must fail"
+  fi
+  cmp -s "$TEST_ROOT/pre-ca-caddy" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "cancel changed Caddyfile"
+  [[ ! -s "$MOCK_LOG" ]] || fail "cancel contacted Docker"
+  if printf 'y\n' | MOCK_CADDY_VALIDATE_FAIL=1 timeout 30 script -qec \
+    "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-local-ca" /dev/null > "$TEST_ROOT/ca-fail" 2>&1; then
+    fail "CA migration must fail when validation fails"
+  fi
+  cmp -s "$TEST_ROOT/pre-ca-env" "$TEST_ROOT/app-gateway/dashboard.env" || fail "failed validation changed configuration"
+  [[ ! -e "$TEST_ROOT/app-gateway/dashboard-private/caddy-data" ]] || fail "failed validation saved CA"
+  : > "$MOCK_LOG"
+  printf 'y\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-local-ca" /dev/null > "$TEST_ROOT/ca-output" 2>&1 \
+    || { tail -n 25 "$TEST_ROOT/ca-output"; fail "CA migration"; }
+  grep -Fxq 'DASHBOARD_TLS_MODE=internal' "$TEST_ROOT/app-gateway/dashboard.env" || fail "internal CA mode"
+  grep -Fq 'tls internal' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "internal TLS directive"
+  grep -Fq 'skip_install_trust' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "automatic host trust must be disabled"
+  grep -Fq 'cert /data/caddy/pki/authorities/local/root.crt' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "CA must be pinned"
+  grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard-ca.yml up -d --no-deps --force-recreate web" "$MOCK_LOG" || fail "only web should be recreated"
+  dashboard show-local-ca > "$TEST_ROOT/ca-show"
+  grep -Fq 'sha256 Fingerprint=' "$TEST_ROOT/ca-show" || fail "CA fingerprint displayed"
+  : > "$MOCK_LOG"
+  mv "$TEST_ROOT/app-gateway/dashboard-private/caddy-data/caddy/pki/authorities/local/root.key" "$TEST_ROOT/ca-key"
+  if dashboard restart --yes >/dev/null 2>&1; then fail "missing CA key must prevent restart"; fi
+  [[ ! -s "$MOCK_LOG" ]] || fail "missing CA must not contact Docker"
+  mv "$TEST_ROOT/ca-key" "$TEST_ROOT/app-gateway/dashboard-private/caddy-data/caddy/pki/authorities/local/root.key"
+  cp "$TEST_ROOT/app-gateway/dashboard-private/ca-fingerprint" "$TEST_ROOT/ca-fingerprint"
+  printf 'y\ny\n\n\n\n\n19445\n\n\n\nn\ny\n' \
+    | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/ca-edit-output" 2>&1 \
+    || { tail -n 25 "$TEST_ROOT/ca-edit-output"; fail "edit with local CA"; }
+  grep -Fq 'https://dashboard.test:19445 {' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "edit with local CA preserves wizard functionality"
+  cmp -s "$TEST_ROOT/ca-fingerprint" "$TEST_ROOT/app-gateway/dashboard-private/ca-fingerprint" || fail "edit rotated CA"
+  printf 'wrong fingerprint\n' > "$TEST_ROOT/app-gateway/dashboard-private/ca-fingerprint"
+  if dashboard redeploy --yes >/dev/null 2>&1; then fail "changed CA fingerprint must prevent redeploy"; fi
+  printf 'DASHBOARD_TLS_MODE=internal\n' >> "$TEST_ROOT/app-gateway/dashboard.env"
+  if dashboard start --yes >/dev/null 2>&1; then fail "duplicate CA mode must prevent start"; fi
+  dashboard stop --yes >/dev/null || fail "invalid CA mode must not prevent stopping the dashboard"
+
+fi
+if command -v script >/dev/null 2>&1 && [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]] && command -v certutil >/dev/null 2>&1; then
+  mkdir -p "$TEST_ROOT/client-bin" "$TEST_ROOT/client/snap/chromium/7" "$TEST_ROOT/client/snap/chromium/common"
+  ln -s 7 "$TEST_ROOT/client/snap/chromium/current"
+  cat > "$TEST_ROOT/client-bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CLIENT_SUDO_LOG"
+EOF
+  cat > "$TEST_ROOT/client-bin/update-ca-certificates" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$TEST_ROOT/client-bin/sudo" "$TEST_ROOT/client-bin/update-ca-certificates"
+  export CLIENT_SUDO_LOG="$TEST_ROOT/client-sudo.log"
+  export PATH="$TEST_ROOT/client-bin:$PATH"
+  export HOME="$TEST_ROOT/client"
+  fingerprint="$(openssl x509 -in "$MOCK_CA_SOURCE/root.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
+  : > "$CLIENT_SUDO_LOG"
+  if printf '00\n' | timeout 30 script -qec "bash '$SOURCE_ROOT/scripts/trust-gateway-dashboard-ca.sh' '$MOCK_CA_SOURCE/root.crt'" /dev/null > "$TEST_ROOT/trust-fail" 2>&1; then
+    fail "incorrect fingerprint must fail"
+  fi
+  [[ ! -s "$CLIENT_SUDO_LOG" ]] || fail "fingerprint mismatch modified system trust"
+  printf '13\n%s\n00\n\nb\n' "$MOCK_CA_SOURCE/root.crt" | timeout 30 script -qec \
+    "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/trust-menu" 2>&1
+  grep -Fq 'Fingerprint does not match' "$TEST_ROOT/trust-menu" || fail "dashboard menu must invoke client trust"
+  [[ ! -s "$CLIENT_SUDO_LOG" ]] || fail "rejected menu trust modified system trust"
+  for attempt in 1 2; do
+    printf '%s\ny\n' "$fingerprint" | timeout 30 script -qec \
+      "bash '$SOURCE_ROOT/scripts/trust-gateway-dashboard-ca.sh' '$MOCK_CA_SOURCE/root.crt'" /dev/null > "$TEST_ROOT/trust-output" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/trust-output"; fail "client trust installation"; }
+  done
+  [[ "$(grep -c 'Installed CA in' "$TEST_ROOT/trust-output")" == 3 ]] || fail "Chromium databases must be deduplicated"
+  [[ -f "$HOME/.pki/nssdb/cert9.db" && -f "$HOME/snap/chromium/7/.pki/nssdb/cert9.db" \
+     && -f "$HOME/snap/chromium/common/.pki/nssdb/cert9.db" ]] || fail "client NSS databases"
+elif ! command -v certutil >/dev/null 2>&1; then
+  printf '%s\n' "SKIP: client NSS trust tests require certutil"
 fi
 printf 'PASS: dashboard CLI and isolated Compose operations\n'

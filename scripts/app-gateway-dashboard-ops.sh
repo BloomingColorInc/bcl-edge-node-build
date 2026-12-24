@@ -41,6 +41,9 @@ Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
   logs [--follow]        View dashboard logs
   remove                 Remove dashboard containers, preserving files and images
   enable-logging         Guided gateway connection logging setup
+  enable-local-ca        Switch an existing dashboard to a persistent local CA
+  show-local-ca          Show the public CA certificate and fingerprint
+  trust-local-ca [FILE]   Trust a dashboard CA on this Ubuntu workstation
   menu                   Interactive dashboard menu
 
 Interactive deployment offers a configuration wizard. --yes skips the wizard
@@ -84,10 +87,13 @@ prepare_docker() {
 }
 
 run_compose() {
-  local -a audit_file=() site_file=()
+  local -a audit_file=() ca_file=() site_file=()
   local site_code="" result=0
   case "${1:-}" in
     up|config)
+      if local_ca_enabled; then
+        ca_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-ca.yml")
+      fi
       if gateway_audit_enabled; then
         audit_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-audit.yml")
       fi
@@ -101,11 +107,11 @@ run_compose() {
       site_file=(--env-file "$SITE_ENV_FILE")
       ;;
   esac
-  env -u DASHBOARD_UID -u DASHBOARD_GID -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT -u DASHBOARD_SITE_CODE \
+  env -u DASHBOARD_UID -u DASHBOARD_GID -u DASHBOARD_TLS_MODE -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT -u DASHBOARD_SITE_CODE \
     -u GATEWAY_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
     -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
-    --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "$@" || result=$?
+    --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "${ca_file[@]}" "$@" || result=$?
   if [[ -n "$SITE_ENV_FILE" ]]; then
     rm -f -- "$SITE_ENV_FILE" || die "Could not remove temporary site configuration"
     SITE_ENV_FILE=""
@@ -121,9 +127,16 @@ require_config() {
 check_files() {
   local file
   require_config
-  for file in "$PRIVATE_DIR/Caddyfile" "$PRIVATE_DIR/tls/cert.pem" "$PRIVATE_DIR/tls/key.pem"; do
+  for file in "$PRIVATE_DIR/Caddyfile"; do
     [[ -f "$file" && -r "$file" ]] || die "Dashboard file missing or unreadable: $file"
   done
+  if local_ca_enabled; then
+    check_local_ca
+  else
+    for file in "$PRIVATE_DIR/tls/cert.pem" "$PRIVATE_DIR/tls/key.pem"; do
+      [[ -f "$file" && -r "$file" ]] || die "Dashboard file missing or unreadable: $file"
+    done
+  fi
   [[ -d "$PRIVATE_DIR/socket" ]] || die "Dashboard socket directory is missing: $PRIVATE_DIR/socket"
   local gateway_env="$REPO_ROOT/app-gateway/gateway.env" audit_data="$REPO_ROOT/app-gateway/audit-private/data"
   local uid gid
@@ -156,6 +169,41 @@ config_value() {
       }
     }
     END { if (count == 1) print value }' "$file"
+}
+
+local_ca_enabled() {
+  local mode
+  mode="$(config_value "$CONFIG_FILE" DASHBOARD_TLS_MODE)"
+  case "$mode" in
+    internal) return 0 ;;
+    "")
+      if [[ -f "$CONFIG_FILE" ]] && [[ "$(grep -Ec '^[[:space:]]*DASHBOARD_TLS_MODE[[:space:]]*=' "$CONFIG_FILE" || true)" != 0 ]]; then
+        die "Empty or duplicate DASHBOARD_TLS_MODE in dashboard configuration"
+      fi
+      return 1 ;;
+    *) die "Invalid DASHBOARD_TLS_MODE in dashboard configuration" ;;
+  esac
+}
+
+check_local_ca() {
+  local root="$PRIVATE_DIR/caddy-data/caddy/pki/authorities/local"
+  local fingerprint uid
+  command -v openssl >/dev/null 2>&1 || die "OpenSSL is required to verify the dashboard CA"
+  uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"
+  [[ -d "$PRIVATE_DIR/caddy-data" && ! -L "$PRIVATE_DIR/caddy-data" \
+     && "$(stat -c '%u:%a' "$PRIVATE_DIR/caddy-data")" == "$uid:700" ]] \
+    || die "Dashboard CA storage must be owned by the dashboard owner and mode 700"
+  [[ -f "$root/root.crt" && -r "$root/root.crt" && -f "$root/root.key" && -r "$root/root.key" \
+     && -f "$PRIVATE_DIR/ca-fingerprint" ]] || die "Dashboard CA state is missing; restore its protected backup before starting"
+  [[ ! -L "$root/root.key" && "$(stat -c '%u:%a' "$root/root.key")" == "$uid:600" ]] \
+    || die "Dashboard CA private key must be owned by the dashboard owner and mode 600"
+  fingerprint="$(openssl x509 -in "$root/root.crt" -noout -fingerprint -sha256)" \
+    || die "Cannot read dashboard CA certificate"
+  [[ "$fingerprint" == "$(cat "$PRIVATE_DIR/ca-fingerprint")" ]] \
+    || die "Dashboard CA fingerprint changed; restore its protected backup before starting"
+  cmp -s <(openssl x509 -in "$root/root.crt" -pubkey -noout) \
+    <(openssl pkey -in "$root/root.key" -pubout) \
+    || die "Dashboard CA certificate and private key do not match"
 }
 
 gateway_audit_enabled() {
@@ -276,7 +324,11 @@ wizard() {
   local old_user="" old_hash="" gateway_ip gateway_port interface hostname port lan netbird username
   local password="" password_confirm="" password_hash="" rotate_password=true rotate_cert=true answer
   local gateway_env="$REPO_ROOT/app-gateway/gateway.env" caddyfile="$PRIVATE_DIR/Caddyfile" backup=""
-  local uid gid
+  local uid gid local_ca=false
+  if local_ca_enabled; then
+    check_local_ca
+    local_ca=true
+  fi
 
   printf '%s\n' "Dashboard deployment wizard: configuration and credentials stay local."
   printf '%s\n' "The dashboard is separate from the gateway; firewall, DNS, NetBird, and client trust are not changed."
@@ -364,7 +416,10 @@ wizard() {
     ((${#password} >= 12 && ${#password} <= 72)) || die "Password must be 12–72 bytes"
     unset password_confirm
   fi
-  if [[ -r "$PRIVATE_DIR/tls/cert.pem" && -r "$PRIVATE_DIR/tls/key.pem" ]] \
+  if [[ "$local_ca" == true ]]; then
+    rotate_cert=false
+    printf '%s\n' "Dashboard certificate: Caddy will renew it using the existing local CA."
+  elif [[ -r "$PRIVATE_DIR/tls/cert.pem" && -r "$PRIVATE_DIR/tls/key.pem" ]] \
     && openssl x509 -in "$PRIVATE_DIR/tls/cert.pem" -noout -checkhost "$hostname" 2>/dev/null | grep -q '^Hostname .* does match certificate'; then
     if ! prompt_yes "Replace the existing matching dashboard certificate?"; then rotate_cert=false; fi
   fi
@@ -376,7 +431,9 @@ wizard() {
   else
     printf '%s\n' "Dashboard password: keep existing hash."
   fi
-  if [[ "$rotate_cert" == true ]]; then
+  if [[ "$local_ca" == true ]]; then
+    printf '%s\n' "Dashboard certificate: retain the existing local CA."
+  elif [[ "$rotate_cert" == true ]]; then
     printf '%s\n' "Dashboard certificate: generate a new self-signed certificate."
   else
     printf '%s\n' "Dashboard certificate: keep existing certificate."
@@ -405,7 +462,9 @@ wizard() {
     unset password
     [[ "$password_hash" =~ ^\$2[aby]\$[0-9][0-9]\$[./A-Za-z0-9]{53}$ ]] || die "Caddy returned an invalid password hash"
   fi
-  if [[ "$rotate_cert" == true ]]; then
+  if [[ "$local_ca" == true ]]; then
+    :
+  elif [[ "$rotate_cert" == true ]]; then
     openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
       -keyout "$WIZARD_STAGE/tls/key.pem" -out "$WIZARD_STAGE/tls/cert.pem" \
       -subj '/CN=Gateway dashboard' -addext "subjectAltName=DNS:$hostname" \
@@ -415,18 +474,32 @@ wizard() {
   else
     cp -- "$PRIVATE_DIR/tls/cert.pem" "$PRIVATE_DIR/tls/key.pem" "$WIZARD_STAGE/tls/"
   fi
-  chmod 600 "$WIZARD_STAGE/tls/key.pem"
+  [[ "$local_ca" == true ]] || chmod 600 "$WIZARD_STAGE/tls/key.pem"
   printf 'DASHBOARD_UID=%s\nDASHBOARD_GID=%s\nGATEWAY_LISTEN_IP=%s\nGATEWAY_LISTEN_PORT=%s\nGATEWAY_INTERFACE=%s\n' \
     "$uid" "$gid" "$gateway_ip" "$gateway_port" "$interface" > "$WIZARD_STAGE/dashboard.env"
+  [[ "$local_ca" == false ]] || printf 'DASHBOARD_TLS_MODE=internal\n' >> "$WIZARD_STAGE/dashboard.env"
   {
-    printf '{\n\tadmin off\n\tauto_https disable_redirects\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
+    printf '{\n\tadmin off\n'
+    if [[ "$local_ca" == true ]]; then
+      printf '\tskip_install_trust\n\tpki {\n\t\tca local {\n\t\t\troot {\n\t\t\t\tcert /data/caddy/pki/authorities/local/root.crt\n\t\t\t\tkey /data/caddy/pki/authorities/local/root.key\n\t\t\t}\n\t\t}\n\t}\n'
+    fi
+    printf '\tauto_https disable_redirects\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n'
     printf 'https://%s:%s {\n\tbind %s %s\n' "$hostname" "$port" "$lan" "$netbird"
-    printf '\ttls /etc/dashboard/tls/cert.pem /etc/dashboard/tls/key.pem\n\tbasic_auth {\n\t\t%s %s\n\t}\n' "$username" "$password_hash"
+    if [[ "$local_ca" == true ]]; then
+      printf '\ttls internal\n'
+    else
+      printf '\ttls /etc/dashboard/tls/cert.pem /etc/dashboard/tls/key.pem\n'
+    fi
+    printf '\tbasic_auth {\n\t\t%s %s\n\t}\n' "$username" "$password_hash"
     printf '\theader {\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tX-Content-Type-Options nosniff\n\t\tX-Frame-Options DENY\n\t\tReferrer-Policy no-referrer\n\t}\n'
     printf '\treverse_proxy unix//run/dashboard/metrics.sock\n}\n'
   } > "$WIZARD_STAGE/Caddyfile"
   unset password_hash old_hash
-  "${DOCKER_CMD[@]}" run --rm --network none --user "$uid:$gid" \
+  local -a ca_mount=()
+  if [[ "$local_ca" == true ]]; then
+    ca_mount=(-e XDG_DATA_HOME=/data -e XDG_CONFIG_HOME=/tmp/caddy-config -v "$PRIVATE_DIR/caddy-data:/data")
+  fi
+  "${DOCKER_CMD[@]}" run --rm --network none --user "$uid:$gid" "${ca_mount[@]}" \
     -v "$WIZARD_STAGE/Caddyfile:/etc/caddy/Caddyfile:ro" \
     -v "$WIZARD_STAGE/tls:/etc/dashboard/tls:ro" \
     --entrypoint caddy "$CADDY_IMAGE" validate --config /etc/caddy/Caddyfile --adapter caddyfile \
@@ -449,10 +522,14 @@ wizard() {
   printf 'Previous configuration backup (if any): %s\n' "$backup"
   mv -f -- "$WIZARD_STAGE/dashboard.env" "$CONFIG_FILE"
   mv -f -- "$WIZARD_STAGE/Caddyfile" "$caddyfile"
-  mv -f -- "$WIZARD_STAGE/tls/cert.pem" "$PRIVATE_DIR/tls/cert.pem"
-  mv -f -- "$WIZARD_STAGE/tls/key.pem" "$PRIVATE_DIR/tls/key.pem"
-  printf 'Certificate for authorized clients: %s/tls/cert.pem\n' "$PRIVATE_DIR"
-  openssl x509 -in "$PRIVATE_DIR/tls/cert.pem" -noout -fingerprint -sha256
+  if [[ "$local_ca" == false ]]; then
+    mv -f -- "$WIZARD_STAGE/tls/cert.pem" "$PRIVATE_DIR/tls/cert.pem"
+    mv -f -- "$WIZARD_STAGE/tls/key.pem" "$PRIVATE_DIR/tls/key.pem"
+    printf 'Certificate for authorized clients: %s/tls/cert.pem\n' "$PRIVATE_DIR"
+    openssl x509 -in "$PRIVATE_DIR/tls/cert.pem" -noout -fingerprint -sha256
+  else
+    cmd_show_local_ca
+  fi
 }
 
 cmd_validate() {
@@ -551,6 +628,111 @@ cmd_enable_logging() {
   cmd_deploy --yes
 }
 
+cmd_show_local_ca() {
+  [[ $# -eq 0 ]] || die "Usage: show-local-ca"
+  require_config
+  local_ca_enabled || die "Dashboard is not using a local CA"
+  check_local_ca
+  printf 'Public dashboard CA certificate: %s/caddy-data/caddy/pki/authorities/local/root.crt\n' "$PRIVATE_DIR"
+  openssl x509 -in "$PRIVATE_DIR/caddy-data/caddy/pki/authorities/local/root.crt" -noout -fingerprint -sha256 -enddate
+  printf '%s\n' "Transfer only root.crt to each client; verify the fingerprint through an independent channel."
+}
+
+cmd_trust_local_ca() {
+  [[ $# -le 1 ]] || die "Usage: trust-local-ca [FILE]"
+  [[ -t 0 ]] || die "CA trust installation requires an interactive terminal"
+  local certificate="${1:-}"
+  if [[ -z "$certificate" ]]; then
+    read -r -p "Path to the dashboard public root certificate: " certificate
+  fi
+  [[ -n "$certificate" ]] || die "No certificate was provided"
+  bash "$SCRIPT_DIR/trust-gateway-dashboard-ca.sh" "$certificate"
+}
+
+cmd_enable_local_ca() {
+  [[ $# -eq 0 ]] || die "Usage: enable-local-ca"
+  [[ -t 0 ]] || die "Local CA setup requires an interactive terminal"
+  check_files
+  local_ca_enabled && die "Dashboard already uses a local CA; use show-local-ca to view it"
+  local uid gid root backup
+  uid="$(config_value "$CONFIG_FILE" DASHBOARD_UID)"
+  gid="$(config_value "$CONFIG_FILE" DASHBOARD_GID)"
+  [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[1-9][0-9]*$ && "$(id -u)" == "$uid" && "$(id -g)" == "$gid" ]] \
+    || die "Run as the configured non-root dashboard owner with its matching primary group"
+  [[ -d "$PRIVATE_DIR" && ! -L "$PRIVATE_DIR" && "$(stat -c '%u:%a' "$PRIVATE_DIR")" == "$uid:700" ]] \
+    || die "Dashboard private directory must be owned by the dashboard owner and mode 700"
+  [[ ! -e "$PRIVATE_DIR/caddy-data" && ! -e "$PRIVATE_DIR/ca-fingerprint" ]] \
+    || die "Local CA files already exist; inspect and resolve them before proceeding"
+  awk '
+    NR == 1 && $0 !~ /^[[:space:]]*{[[:space:]]*$/ { bad=1 }
+    /^[[:space:]]*tls[[:space:]]+\/etc\/dashboard\/tls\/cert.pem[[:space:]]+\/etc\/dashboard\/tls\/key.pem[[:space:]]*$/ { n++ }
+    /^[[:space:]]*skip_install_trust([[:space:]]|$)/ { bad=1 }
+    END { exit (bad || n != 1) }
+  ' "$PRIVATE_DIR/Caddyfile" || die "Caddyfile is not compatible with automatic migration; review custom TLS configuration"
+  printf '%s\n' "This creates a persistent private CA and recreates only the dashboard web container."
+  printf '%s\n' "Clients must trust the new CA. Back up its private state; it can issue trusted certificates."
+  confirm_action "Switch the dashboard to its local CA?"
+  prepare_docker
+  command -v openssl >/dev/null 2>&1 || die "OpenSSL is required"
+  umask 077
+  WIZARD_STAGE="$(mktemp -d "$PRIVATE_DIR/.wizard.XXXXXXXX")"
+  mkdir -m 700 "$WIZARD_STAGE/caddy-data"
+  awk '
+    NR == 1 { print; print "\tskip_install_trust"; next }
+    /^[[:space:]]*tls[[:space:]]+\/etc\/dashboard\/tls\/cert.pem[[:space:]]+\/etc\/dashboard\/tls\/key.pem[[:space:]]*$/ {
+      print "\ttls internal"; next
+    }
+    { print }
+  ' "$PRIVATE_DIR/Caddyfile" > "$WIZARD_STAGE/Caddyfile"
+  cp -- "$CONFIG_FILE" "$WIZARD_STAGE/dashboard.env"
+  printf '\nDASHBOARD_TLS_MODE=internal\n' >> "$WIZARD_STAGE/dashboard.env"
+  "${DOCKER_CMD[@]}" run --rm --network none --read-only --tmpfs /tmp --user "$uid:$gid" \
+    -e XDG_DATA_HOME=/data -e XDG_CONFIG_HOME=/tmp/caddy-config \
+    -v "$WIZARD_STAGE/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$WIZARD_STAGE/caddy-data:/data" \
+    --entrypoint caddy "$CADDY_IMAGE" validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+    || die "Local CA configuration validation failed; existing dashboard was not changed"
+  root="$WIZARD_STAGE/caddy-data/caddy/pki/authorities/local"
+  [[ -s "$root/root.crt" && -s "$root/root.key" ]] || die "Caddy did not initialize the local CA; existing dashboard was not changed"
+  openssl x509 -in "$root/root.crt" -noout -fingerprint -sha256 > "$WIZARD_STAGE/ca-fingerprint" \
+    || die "Cannot read the new local CA certificate"
+  cmp -s <(openssl x509 -in "$root/root.crt" -pubkey -noout) <(openssl pkey -in "$root/root.key" -pubout) \
+    || die "The generated CA certificate and key do not match"
+  chmod 600 "$root/root.key"
+  awk '
+    NR == 1 {
+      print
+      print "\tpki {\n\t\tca local {\n\t\t\troot {\n\t\t\t\tcert /data/caddy/pki/authorities/local/root.crt\n\t\t\t\tkey /data/caddy/pki/authorities/local/root.key\n\t\t\t}\n\t\t}\n\t}"
+      next
+    }
+    { print }
+  ' "$WIZARD_STAGE/Caddyfile" > "$WIZARD_STAGE/Caddyfile.pinned"
+  mv -- "$WIZARD_STAGE/Caddyfile.pinned" "$WIZARD_STAGE/Caddyfile"
+  "${DOCKER_CMD[@]}" run --rm --network none --read-only --tmpfs /tmp --user "$uid:$gid" \
+    -e XDG_DATA_HOME=/data -e XDG_CONFIG_HOME=/tmp/caddy-config \
+    -v "$WIZARD_STAGE/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$WIZARD_STAGE/caddy-data:/data" \
+    --entrypoint caddy "$CADDY_IMAGE" validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+    || die "Pinned CA configuration validation failed; existing dashboard was not changed"
+  backup="$(mktemp -d "$PRIVATE_DIR/backup.XXXXXXXX")"
+  cp -p -- "$CONFIG_FILE" "$backup/dashboard.env"
+  cp -p -- "$PRIVATE_DIR/Caddyfile" "$backup/Caddyfile"
+  WIZARD_BACKUP="$backup"
+  printf 'Previous configuration backup: %s\n' "$backup"
+  if ! { mv -T -- "$WIZARD_STAGE/caddy-data" "$PRIVATE_DIR/caddy-data" &&
+         mv -- "$WIZARD_STAGE/ca-fingerprint" "$PRIVATE_DIR/ca-fingerprint" &&
+         mv -f -- "$WIZARD_STAGE/Caddyfile" "$PRIVATE_DIR/Caddyfile" &&
+         mv -f -- "$WIZARD_STAGE/dashboard.env" "$CONFIG_FILE"; }; then
+    die "Dashboard CA files may be partially saved; previous configuration is in $backup. Inspect and restore before retrying"
+  fi
+  check_files
+  if ! run_compose up -d --no-deps --force-recreate web; then
+    die "Dashboard CA configuration was saved but web recreation failed. Previous configuration is in $backup; inspect status and restore it if needed"
+  fi
+  cmd_show_local_ca
+  printf '%s\n' "Verify dashboard HTTPS and login from each authorized client after installing trust."
+}
+
 cmd_mutate() {
   local action="$1"
   shift
@@ -562,6 +744,9 @@ cmd_mutate() {
     *) die "Unknown dashboard action: $action" ;;
   esac
   require_config
+  if [[ "$action" == start || "$action" == restart ]] && local_ca_enabled; then
+    check_local_ca
+  fi
   prepare_docker
   case "$action" in
     remove) run_compose rm --force --stop ;;
@@ -602,7 +787,10 @@ menu() {
       "$(ui_menu_item 7 "View logs")" \
       "$(ui_menu_item 8 "Follow logs")" \
       "$(ui_menu_item 9 "Remove dashboard containers")" \
-      "$(ui_menu_item 10 "Enable gateway connection logging")"
+      "$(ui_menu_item 10 "Enable gateway connection logging")" \
+      "$(ui_menu_item 11 "Enable local dashboard CA")" \
+      "$(ui_menu_item 12 "Show dashboard CA certificate")" \
+      "$(ui_menu_item 13 "Trust a dashboard CA on this workstation")"
     ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
     read -r -p "Select action > " choice
     case "$choice" in
@@ -616,6 +804,9 @@ menu() {
       8) command=(logs --follow); action_label="Follow Logs" ;;
       9) command=(remove); action_label="Remove Containers" ;;
       10) command=(enable-logging); action_label="Enable Gateway Connection Logging" ;;
+      11) command=(enable-local-ca); action_label="Enable Local Dashboard CA" ;;
+      12) command=(show-local-ca); action_label="Show Dashboard CA Certificate" ;;
+      13) command=(trust-local-ca); action_label="Trust Dashboard CA on This Workstation" ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
@@ -639,6 +830,9 @@ main() {
     start|stop|restart|remove) cmd_mutate "$command" "$@" ;;
     logs) cmd_logs "$@" ;;
     enable-logging) cmd_enable_logging "$@" ;;
+    enable-local-ca) cmd_enable_local_ca "$@" ;;
+    show-local-ca) cmd_show_local_ca "$@" ;;
+    trust-local-ca) cmd_trust_local_ca "$@" ;;
     menu) menu "$@" ;;
     help|-h|--help) usage ;;
     *) usage >&2; die "Unknown command: $command" ;;

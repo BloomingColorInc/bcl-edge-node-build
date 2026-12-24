@@ -40,6 +40,19 @@ When the node is used as a LibreNMS poller, it should point `RRDCACHED` at the c
 
 High Availability is provided by retaining existing NetBird Routing Peers as secondary routing peers.
 
+## The BloomingEdge network
+
+BloomingEdge reflects Blooming Color growing into more locations: a scalable, repeatable way to connect Lombard,
+Louisville, and future physical sites to central monitoring and approved cloud services. NetBird's encrypted
+overlay connects site networks and private AWS resources, extending access across locations without requiring
+public application listeners. Routes, DNS, firewall rules, NetBird policies, and application authorization still
+determine what can communicate.
+
+![BloomingEdge network overview: physical sites connect through a NetBird overlay to private monitoring and application services in AWS](img/bloomingedge-network-infographic.svg)
+
+[Open or download the network overview SVG](img/bloomingedge-network-infographic.svg). This conceptual overview
+includes future sites and optional capabilities; it is not a live deployment inventory.
+
 ## Edge node architecture
 
 The diagram shows the documented node roles and their connections to the AWS Triad and Internal-Apps VPCs; it is
@@ -665,6 +678,11 @@ prerequisites, client trust, security considerations, and isolated lifecycle com
 enable connection logging; dashboard menu item 10 provides the same guided setup for an existing dashboard.
 Either path requires confirmation and builds and redeploys the gateway, briefly interrupting connections. Without
 that selection, dashboard deployment remains separate.
+
+For an existing dashboard, menu item 11 switches to a persistent local Caddy CA; item 12 shows its public
+certificate and fingerprint. Menu item 13 installs trust on an Ubuntu/Chromium workstation. Repeat for each
+authorized client as described in
+the [dashboard runbook](RUNBOOKS.md#local-dashboard-ca-and-client-trust). No public DNS-01 setup is required.
 
 The following screenshots use **illustrative sample data**, not live gateway metrics:
 
