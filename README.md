@@ -657,8 +657,8 @@ general bootstrap or repair mode as part of gateway deployment.
 A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
 traffic history. It runs in its own `edge-app-gateway-dashboard` Compose project, uses a local password and
 certificate, and normally does not change or restart the gateway. The dark theme is the default; the light/dark switch
-remembers the preference in the browser. Optional connection logging displays recent client endpoints, SNI
-hostnames, and route outcomes in the authenticated dashboard. It is disabled by default and requires explicit
+remembers the preference in the browser. Optional connection logging displays client endpoints, SNI
+hostnames, and route outcomes with filters and indexed pagination in the authenticated dashboard. It is disabled by default and requires explicit
 gateway and dashboard redeployment; see the [connection logging runbook](RUNBOOKS.md#optional-connection-logging).
 Validate the new integration on an approved isolated host before production use.
 

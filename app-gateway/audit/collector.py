@@ -7,9 +7,12 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import stat
 import sys
+import threading
 import time
+from contextlib import closing
 
 ROOT = Path("/run/gateway-audit")
 SOCKET_PATH = ROOT / "ingest.sock"
@@ -42,7 +45,7 @@ class Store:
     def segments(self):
         result = []
         for path in self.path.iterdir():
-            if path.name in {"status.json", "status.tmp"}:
+            if path.name in {"status.json", "status.tmp", "index"}:
                 continue
             match = SEGMENT_NAME.fullmatch(path.name)
             if not match:
@@ -122,6 +125,123 @@ class Store:
         self.total_size += written
 
 
+class Indexer:
+    """Maintain a recoverable, read-only dashboard index of retained segments."""
+
+    def __init__(self, path, store=None):
+        self.path = path
+        self.store = store
+        self.directory = path / "index"
+
+    def run(self, status):
+        while True:
+            try:
+                self.build(status)
+            except (OSError, ValueError, UnicodeError, sqlite3.Error) as exc:
+                status["index_error"] = str(exc)
+                print(f"Gateway audit index: {exc}", file=sys.stderr, flush=True)
+                time.sleep(5)
+
+    def build(self, status, once=False):
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        if not stat.S_ISDIR(self.directory.lstat().st_mode):
+            raise ValueError("Audit index path is not a directory")
+        database = self.directory / "events.sqlite3"
+        with closing(sqlite3.connect(database, timeout=5)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA secure_delete=ON")
+            # Leave 1 GiB of the 4 GiB index budget for the rollback journal.
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={3 * 1024 * 1024 * 1024 // page_size}")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS segments (name TEXT PRIMARY KEY, offset INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS events (
+                    segment TEXT NOT NULL, offset INTEGER NOT NULL, time REAL NOT NULL,
+                    type TEXT NOT NULL, remote TEXT NOT NULL, server_name TEXT NOT NULL,
+                    PRIMARY KEY (segment, offset)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS events_time ON events(time);
+                CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id = 1), ready INTEGER NOT NULL);
+                INSERT OR IGNORE INTO state VALUES (1, 0);
+            """)
+            db.execute("UPDATE state SET ready = 0 WHERE id = 1")
+            db.commit()
+            status["index_error"] = None
+            while True:
+                with os.scandir(self.path) as entries:
+                    names = sorted(entry.name for entry in entries if SEGMENT_NAME.fullmatch(entry.name))
+                if len(names) > MAX_SEGMENTS:
+                    raise ValueError("Too many audit segments to index")
+                retained = set(names)
+                for (name,) in db.execute("SELECT name FROM segments").fetchall():
+                    if name not in retained:
+                        while True:
+                            with db:
+                                deleted = db.execute(
+                                    "DELETE FROM events WHERE segment = ? AND offset IN "
+                                    "(SELECT offset FROM events WHERE segment = ? LIMIT 1000)", (name, name)
+                                ).rowcount
+                            if not deleted:
+                                break
+                        with db:
+                            db.execute("DELETE FROM segments WHERE name = ?", (name,))
+                for name in names:
+                    row = db.execute("SELECT offset FROM segments WHERE name = ?", (name,)).fetchone()
+                    offset = row[0] if row else 0
+                    try:
+                        fd = os.open(self.path / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    except FileNotFoundError:
+                        continue
+                    with os.fdopen(fd, "rb") as file:
+                        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                            raise ValueError("Audit segment is not a regular file")
+                        if offset > os.fstat(file.fileno()).st_size:
+                            raise ValueError("Indexed audit segment was truncated")
+                        file.seek(offset)
+                        while True:
+                            rows = []
+                            start = file.tell()
+                            while len(rows) < 1000 and file.tell() - start < 1024 * 1024:
+                                position = file.tell()
+                                line = file.readline(MAX_DATAGRAM + 1)
+                                if len(line) > MAX_DATAGRAM:
+                                    raise ValueError("Oversized audit event")
+                                if not line or not line.endswith(b"\n"):
+                                    if line and (self.store is None or self.store.current_path != self.path / name):
+                                        raise ValueError("Incomplete event in closed audit segment")
+                                    file.seek(position)
+                                    break
+                                event = json.loads(line)
+                                if (not isinstance(event, dict) or
+                                    not isinstance(event.get("time"), (int, float)) or
+                                    not all(isinstance(event.get(key, ""), str)
+                                            for key in ("type", "remote", "server_name"))):
+                                    raise ValueError("Invalid audit event for index")
+                                rows.append((name, position, event["time"], event.get("type", ""),
+                                             event.get("remote", ""), event.get("server_name", "")))
+                            end = file.tell()
+                            if end == start:
+                                break
+                            with db:
+                                db.executemany("INSERT OR REPLACE INTO events VALUES (?, ?, ?, ?, ?, ?)", rows)
+                                db.execute("INSERT OR REPLACE INTO segments VALUES (?, ?)", (name, end))
+                            if not once:
+                                time.sleep(0.01)
+                            if len(rows) < 1000 and end - start < 1024 * 1024:
+                                break
+                with os.scandir(self.path) as entries:
+                    current = {entry.name for entry in entries if SEGMENT_NAME.fullmatch(entry.name)}
+                if current != retained:
+                    continue
+                with db:
+                    db.execute("UPDATE state SET ready = 1 WHERE id = 1")
+                status["index_error"] = None
+                if once:
+                    return
+                time.sleep(2)
+
+
 def validate_event(data):
     if len(data) > MAX_DATAGRAM:
         raise ValueError("Oversized audit datagram")
@@ -175,8 +295,9 @@ def main():
     status = {
         "updated": 0, "producer_updated": None, "producer_instance": None,
         "producer_dropped": 0, "collector_dropped": 0, "trimmed_segments": 0,
-        "error": None,
+        "error": None, "index_error": None,
     }
+    threading.Thread(target=Indexer(DATA_DIR, store).run, args=(status,), daemon=True).start()
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
         server.bind(str(SOCKET_PATH))
         os.chmod(SOCKET_PATH, 0o620)

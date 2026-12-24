@@ -3,9 +3,10 @@
 const byId = id => document.getElementById(id);
 const themeKey = "gateway-dashboard-theme";
 let current = null;
-let logCursor = null;
-let showingLatest = true;
-let logBusy = false;
+let logPage = 1;
+let logAnchor = null;
+let logFilters = {page_size: "25"};
+let logRequest = null;
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -128,14 +129,48 @@ async function refresh() {
   }
 }
 
-async function refreshLog(before = null) {
-  if (logBusy) return;
-  logBusy = true;
+function renderLogPages(page, pages) {
+  const nav = byId("log-pagination");
+  nav.replaceChildren();
+  if (pages <= 1) return;
+  const button = (label, destination, current = false) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.textContent = label;
+    item.disabled = destination < 1 || destination > pages;
+    if (current) item.setAttribute("aria-current", "page");
+    item.setAttribute("aria-label", current ? `Page ${destination}, current page` : label);
+    item.addEventListener("click", () => refreshLog(destination));
+    nav.appendChild(item);
+  };
+  button("First", 1);
+  button("Previous", page - 1);
+  const numbers = [...new Set([1, pages, ...Array.from({length: 5}, (_, i) => page - 2 + i)
+    .filter(number => number >= 1 && number <= pages)])].sort((a, b) => a - b);
+  numbers.forEach((number, index) => {
+    if (index && number > numbers[index - 1] + 1) {
+      const gap = document.createElement("span");
+      gap.textContent = "…";
+      gap.setAttribute("aria-hidden", "true");
+      nav.appendChild(gap);
+    }
+    button(String(number), number, number === page);
+  });
+  button("Next", page + 1);
+  button("Last", pages);
+}
+
+async function refreshLog(page = 1, useAnchor = true) {
+  if (logRequest) logRequest.abort();
+  const request = new AbortController();
+  logRequest = request;
+  const params = new URLSearchParams({...logFilters, page: String(page)});
+  if (useAnchor && logAnchor) params.set("anchor", logAnchor);
   try {
-    const url = before ? `/api/connections?before=${encodeURIComponent(before)}` : "/api/connections";
-    const response = await fetch(url, {cache: "no-store"});
+    const response = await fetch(`/api/connections?${params}`, {cache: "no-store", signal: request.signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
+    if (logRequest !== request) return;
     const rows = document.createDocumentFragment();
     for (const event of data.events) {
       const row = document.createElement("tr");
@@ -148,25 +183,55 @@ async function refreshLog(before = null) {
       rows.appendChild(row);
     }
     byId("log-events").replaceChildren(rows);
-    logCursor = data.next;
-    byId("log-older").disabled = !logCursor;
+    logPage = data.page || 1;
+    logAnchor = data.anchor || null;
+    renderLogPages(logPage, data.pages || 1);
+    const first = data.total ? (logPage - 1) * Number(logFilters.page_size) + 1 : 0;
+    const last = first ? first + data.events.length - 1 : 0;
     byId("log-status").textContent = !data.enabled
       ? "Connection logging is not enabled for this dashboard."
-      : data.warnings.length ? data.warnings.join(" ") : `${data.events.length} ${data.events.length === 1 ? "event" : "events"} shown.`;
+      : data.indexing ? `Building connection log index; existing events will appear when indexing completes. ${data.warnings.join(" ")}`
+      : `Showing ${first}–${last} of ${data.total} events. Page ${logPage} of ${data.pages}. ${data.warnings.join(" ")}`;
   } catch (error) {
-    byId("log-status").textContent = `Connection log unavailable: ${error.message}`;
-    byId("log-older").disabled = true;
+    if (error.name === "AbortError") return;
+    byId("log-events").replaceChildren();
+    byId("log-pagination").replaceChildren();
+    byId("log-status").textContent = `Connection log unavailable: ${error.message}. Check dashboard and collector logs.`;
   } finally {
-    logBusy = false;
+    if (logRequest === request) logRequest = null;
   }
 }
 
-byId("log-latest").addEventListener("click", () => { showingLatest = true; refreshLog(); });
-byId("log-older").addEventListener("click", () => {
-  if (logCursor) { showingLatest = false; refreshLog(logCursor); }
+function applyLogFilters() {
+  const start = byId("log-start").value;
+  const end = byId("log-end").value;
+  byId("log-end").setCustomValidity(start && end && new Date(start) > new Date(end)
+    ? "Through time must not be before from time." : "");
+  if (!byId("log-filters").reportValidity()) return;
+  logFilters = {
+    page_size: byId("log-size").value,
+    endpoint: byId("log-endpoint").value.trim(),
+    target: byId("log-target").value.trim(),
+    start: start ? String(new Date(start).getTime() / 1000) : "",
+    end: end ? String(new Date(end).getTime() / 1000 + 1) : "",
+  };
+  logAnchor = null;
+  logPage = 1;
+  refreshLog(1, false);
+}
+
+byId("log-filters").addEventListener("submit", event => { event.preventDefault(); applyLogFilters(); });
+byId("log-size").addEventListener("change", applyLogFilters);
+byId("log-reset").addEventListener("click", () => {
+  byId("log-filters").reset();
+  byId("log-end").setCustomValidity("");
+  applyLogFilters();
 });
+byId("log-end").addEventListener("input", () => byId("log-end").setCustomValidity(""));
+byId("log-start").addEventListener("input", () => byId("log-end").setCustomValidity(""));
+byId("log-latest").addEventListener("click", () => { logPage = 1; logAnchor = null; refreshLog(1, false); });
 window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
 refreshLog();
 setInterval(refresh, 5000);
-setInterval(() => { if (showingLatest) refreshLog(); }, 5000);
+setInterval(() => { if (logPage === 1 && !logRequest) refreshLog(1, false); }, 5000);

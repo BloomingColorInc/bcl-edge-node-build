@@ -6,6 +6,7 @@
   --text: #fff;
   --muted: #d3cbd0;
   --surface: #212121;
+  --row-stripe: #2b2528;
   --border: #51454c;
   --normal: #7ee2a0;
   --warning: #ffd166;
@@ -28,6 +29,7 @@
   --text: #1a1618;
   --muted: #51464c;
   --surface: #fff;
+  --row-stripe: #f5eef1;
   --border: #c9bec3;
   --normal: #176b35;
   --warning: #8a4b00;
@@ -80,14 +82,22 @@ canvas { width: 100%; height: 220px; display: block; margin: 1rem 0; }
 .note h2 { margin: 0; }.note p { font-size: .9rem; }
 .connection-log { margin-top: 1rem; }
 .log-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
-.log-controls { display: flex; gap: .5rem; }
-.log-controls button { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .35rem; padding: .5rem .8rem; cursor: pointer; }
+.log-controls, .log-filters { display: flex; flex-wrap: wrap; gap: .5rem; }
+.log-controls button, .log-filters button, .log-filters input, .log-filters select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .35rem; padding: .5rem .7rem; font: inherit; }
+.log-controls button, .log-filters button { cursor: pointer; }
 .log-controls button:disabled { opacity: .5; cursor: not-allowed; }
-.log-controls button:focus-visible { outline: 3px solid var(--pink); outline-offset: 2px; }
+.log-controls button:focus-visible, .log-filters :focus-visible { outline: 3px solid var(--pink); outline-offset: 2px; }
+.log-controls button[aria-current="page"] { background: var(--pink); color: var(--background); font-weight: bold; }
+.log-filters { margin-top: 1rem; align-items: end; }
+.log-filters label { display: grid; gap: .3rem; color: var(--muted); font-size: .85rem; }
+.log-filters input, .log-filters select { min-width: 0; max-width: 100%; }
+.log-pagination { margin-top: .8rem; align-items: center; }
 #log-status { margin: .8rem 0; }
 .log-table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
 th, td { padding: .65rem .5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.log-table th, .log-table td { padding-top: .3rem; padding-bottom: .3rem; }
+.log-table tbody tr:nth-child(even) { background: var(--row-stripe); }
 th { color: var(--muted); }
 @media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .charts { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { main { padding: 1rem; }.topbar { padding: 1rem; gap: .7rem; flex-wrap: wrap; }.topbar img { width: 120px; }.topbar div { flex: 1 1 9rem; padding-left: .7rem; }.readonly { display: none; }.theme-toggle { margin-left: auto; }.footer { padding: .6rem 1rem; }.intro { align-items: start; flex-direction: column; }.cards { grid-template-columns: 1fr; } }

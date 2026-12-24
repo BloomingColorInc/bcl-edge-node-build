@@ -4,15 +4,18 @@
 import errno
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
 import socket
 import socketserver
+import sqlite3
 import stat
 import threading
 import time
 from collections import deque
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
@@ -200,7 +203,7 @@ def audit_events(directory, before=None):
     return events, None
 
 
-def audit_snapshot(directory, enabled, before=None):
+def audit_snapshot(directory, enabled, before=None, include_events=True):
     if not enabled:
         return {"enabled": False, "events": [], "next": None, "warnings": []}
     warnings = []
@@ -223,14 +226,86 @@ def audit_snapshot(directory, enabled, before=None):
             warnings.append("Connection events were lost; counters reset on restart.")
         if status.get("error"):
             warnings.append("Connection log storage reported an error.")
+        if status.get("index_error"):
+            warnings.append(f"Connection log index unavailable: {status['index_error']}")
     except (OSError, ValueError, UnicodeError) as exc:
         warnings.append(f"Connection log status unavailable: {exc}")
-    try:
-        events, cursor = audit_events(directory, before)
-    except OSError as exc:
-        warnings.append(f"Connection log unavailable: {exc}")
-        events, cursor = [], None
+    events, cursor = [], None
+    if include_events:
+        try:
+            events, cursor = audit_events(directory, before)
+        except OSError as exc:
+            warnings.append(f"Connection log unavailable: {exc}")
     return {"enabled": True, "events": events, "next": cursor, "warnings": warnings, "status": status}
+
+
+def indexed_audit_page(directory, query):
+    allowed = {"page", "page_size", "endpoint", "target", "start", "end", "anchor"}
+    if set(query) - allowed or any(len(values) != 1 for values in query.values()):
+        raise ValueError("Invalid connection log query")
+    values = {key: items[0] for key, items in query.items()}
+    if not re.fullmatch(r"[1-9]\d{0,6}", values.get("page", "1")):
+        raise ValueError("Invalid page")
+    page = int(values.get("page", "1"))
+    if values.get("page_size", "25") not in {"25", "50", "100"}:
+        raise ValueError("Invalid page size")
+    size = int(values.get("page_size", "25"))
+    endpoint = values.get("endpoint", "").strip()
+    target = values.get("target", "").strip()
+    if len(endpoint) > 255 or len(target) > 253:
+        raise ValueError("Invalid filter")
+    dates = []
+    for key in ("start", "end"):
+        value = values.get(key, "")
+        try:
+            number = float(value) if value else None
+        except ValueError:
+            raise ValueError("Invalid timestamp") from None
+        if number is not None and (not math.isfinite(number) or not 0 <= number <= 253402300800):
+            raise ValueError("Invalid timestamp")
+        dates.append(number)
+    if dates[0] is not None and dates[1] is not None and dates[0] > dates[1]:
+        raise ValueError("Invalid time range")
+    anchor = values.get("anchor")
+    if anchor:
+        name, separator, offset = anchor.partition(":")
+        if not separator or not AUDIT_SEGMENT.fullmatch(name) or not re.fullmatch(r"\d{1,12}", offset):
+            raise ValueError("Invalid index anchor")
+    elif anchor == "":
+        raise ValueError("Invalid index anchor")
+    uri = (directory / "index" / "events.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        ready = db.execute("SELECT ready FROM state WHERE id = 1").fetchone()
+        if not ready or not ready[0]:
+            return {"indexing": True, "events": [], "total": 0, "page": 1, "pages": 1, "anchor": None}
+        if anchor is None:
+            newest = db.execute("SELECT segment, offset FROM events ORDER BY segment DESC, offset DESC LIMIT 1").fetchone()
+            anchor = f"{newest[0]}:{newest[1]}" if newest else None
+        clauses, params = [], []
+        if anchor:
+            name, offset = anchor.split(":")
+            clauses.append("(segment, offset) <= (?, ?)")
+            params.extend((name, int(offset)))
+        for column, value in (("remote", endpoint), ("server_name", target)):
+            if value:
+                clauses.append(f"instr(lower({column}), lower(?)) > 0")
+                params.append(value)
+        for op, value in zip((">=", "<"), dates):
+            if value is not None:
+                clauses.append(f"time {op} ?")
+                params.append(value)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        total = db.execute("SELECT count(*) FROM events" + where, params).fetchone()[0]
+        pages = max(1, (total + size - 1) // size)
+        page = min(page, pages)
+        rows = db.execute(
+            "SELECT time, type, remote, server_name FROM events" + where +
+            " ORDER BY segment DESC, offset DESC LIMIT ? OFFSET ?", (*params, size, (page - 1) * size)
+        ).fetchall()
+    events = [dict(zip(("time", "type", "remote", "server_name"), row)) for row in rows]
+    return {"indexing": False, "events": events, "total": total, "page": page, "pages": pages, "anchor": anchor}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -239,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
     def address_string(self):
         return "local-proxy"
 
+    def log_request(self, code="-", size="-"):
+        self.log_message('"%s %s %s" %s %s', self.command, urlsplit(self.path).path, self.request_version, str(code), str(size))
+
     def do_GET(self):
         url = urlsplit(self.path)
         if self.path == "/api/metrics":
@@ -246,14 +324,21 @@ class Handler(BaseHTTPRequestHandler):
             content_type = "application/json"
         elif url.path == "/api/connections":
             query = parse_qs(url.query, keep_blank_values=True)
-            if set(query) - {"before"} or any(len(values) != 1 for values in query.values()):
-                self.send_error(400, "Invalid connection log query")
-                return
             try:
-                snapshot = audit_snapshot(AUDIT_DIR, AUDIT_ENABLED, query.get("before", [None])[0])
+                if "page" in query:
+                    snapshot = audit_snapshot(AUDIT_DIR, AUDIT_ENABLED, include_events=False)
+                    if AUDIT_ENABLED:
+                        snapshot.update(indexed_audit_page(AUDIT_DIR, query))
+                else:
+                    if set(query) - {"before"} or any(len(values) != 1 for values in query.values()):
+                        raise ValueError("Invalid connection log query")
+                    snapshot = audit_snapshot(AUDIT_DIR, AUDIT_ENABLED, query.get("before", [None])[0])
                 data = json.dumps(snapshot, allow_nan=False).encode()
             except (ValueError, UnicodeError):
                 self.send_error(400, "Invalid connection log data or cursor")
+                return
+            except sqlite3.Error:
+                self.send_error(503, "Connection log index unavailable")
                 return
             content_type = "application/json"
         elif self.path in ASSETS:

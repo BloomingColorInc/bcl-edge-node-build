@@ -2,11 +2,13 @@
 
 import base64
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import ssl
 import stat
 import subprocess
@@ -14,8 +16,12 @@ import tempfile
 import time
 import unittest
 import uuid
+from contextlib import closing
 
 ROOT = Path(__file__).resolve().parents[1]
+AUDIT_SPEC = importlib.util.spec_from_file_location("gateway_audit_integration", ROOT / "app-gateway/audit/collector.py")
+AUDIT = importlib.util.module_from_spec(AUDIT_SPEC)
+AUDIT_SPEC.loader.exec_module(AUDIT)
 CADDY = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 PASSWORD = "temporary-integration-test-password"
 
@@ -51,6 +57,7 @@ class DashboardIntegration(unittest.TestCase):
                 "time": time.time(), "type": "rejected", "remote": "192.0.2.1:1234",
                 "server_name": "unauthorized.test.invalid",
             }) + "\n")
+            AUDIT.Indexer(audit).build({}, once=True)
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             gateway_port = listener.getsockname()[1]
@@ -138,6 +145,12 @@ class DashboardIntegration(unittest.TestCase):
                 events = json.loads(body)
                 self.assertTrue(events["enabled"])
                 self.assertEqual(events["events"][0]["remote"], "192.0.2.1:1234")
+                with closing(sqlite3.connect(audit / "index/events.sqlite3")) as writer, writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    writer.execute("UPDATE state SET ready = 1")
+                    status, body = request("/api/connections?page=1&target=unauthorized", "monitor:" + PASSWORD)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(body)["total"], 1)
                 command(*compose, "exec", "-T", "metrics", "python", "-c",
                         "import errno, os\n"
                         "try:\n"

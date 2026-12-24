@@ -819,13 +819,28 @@ repository `.env` synchronization.
 Events are best effort: the bounded in-memory queue, Unix datagrams, collector restarts, storage errors, and
 overload can lose events without blocking traffic. The dashboard reports stale producer/collector status and
 known drops, but cannot prove completeness. Producer and collector drop counters reset when their respective
-processes restart; an unreported crash can lose events. The dashboard pages through up to 100 events at a time.
+processes restart; an unreported crash can lose events. The dashboard provides 25, 50, or 100 rows per page,
+numbered navigation, and case-insensitive substring filters for client endpoint and target SNI. From/through
+date-times use the browser's local time and include the entire selected through-second. **Latest** refreshes the snapshot; subsequent pages
+remain anchored to it, although retention can remove older entries while browsing.
 
 The collector periodically removes event segments after approximately seven days, subject to an **8 GiB
 event-storage cap** and an 8,192-segment limit. Oldest segments are deleted first as needed, and hourly segment
 rotation can remove records before seven days. The cap reserves space for status files but does not include Docker container logs, backups,
 filesystem overhead, or copies outside this directory. Monitor free disk separately. Logs are stored under the
 git-ignored `app-gateway/audit-private/`; gateway or dashboard removal does not delete them.
+
+The collector also maintains a separate SQLite index under `app-gateway/audit-private/data/index/`. It backfills
+existing segments in the background after upgrading; indexed results appear after the initial pass completes.
+The index database is limited to 3 GiB, leaving 1 GiB of the additional 4 GiB index budget for its rollback
+journal. This is separate from the 8 GiB event-storage cap; monitor free disk for both. The index contains the
+same sensitive endpoint and hostname data as the logs. Expired segments are removed from the index, and SQLite
+secure deletion is enabled. Index errors, including a full index, are reported by the collector and dashboard;
+logging continues independently. After upgrading, rebuild and redeploy both the gateway collector and dashboard
+using the commands in the manual setup above. Gateway redeployment interrupts connections.
+Before rolling back to a collector version without indexing, stop the collector and move the `index` directory
+outside the audit data directory; older collectors reject unexpected entries there. Protect or securely dispose
+of the moved index according to the same retention policy as the connection logs.
 
 To disable logging, set `APP_GATEWAY_AUDIT_ENABLED=false`, deploy the gateway, and redeploy the dashboard. The
 collector remains running to maintain retention even if the gateway is stopped or removed. To stop it explicitly

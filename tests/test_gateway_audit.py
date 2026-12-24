@@ -4,11 +4,13 @@ import importlib.util
 import json
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "app-gateway/audit/collector.py"
@@ -18,6 +20,28 @@ spec.loader.exec_module(collector)
 
 
 class CollectorTests(unittest.TestCase):
+    def test_index_backfill_batches_partial_record_and_expiry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            segment = path / "events-00000000000000000001.jsonl"
+            event = {"time": 1000, "type": "accepted", "remote": "client", "server_name": "app"}
+            segment.write_text((json.dumps(event) + "\n") * 1001 + '{"time":')
+            collector.Indexer(path, mock.Mock(current_path=segment)).build({}, once=True)
+            database = path / "index/events.sqlite3"
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 1001)
+            with self.assertRaisesRegex(ValueError, "Incomplete event"):
+                collector.Indexer(path).build({}, once=True)
+            with segment.open("a") as file:
+                file.write('1001,"type":"rejected","remote":"other"}\n')
+            collector.Indexer(path).build({}, once=True)
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 1002)
+            segment.unlink()
+            collector.Indexer(path).build({}, once=True)
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+
     def test_capacity_rotation_and_expiry(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)

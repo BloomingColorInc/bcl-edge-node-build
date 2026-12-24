@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
@@ -14,6 +15,10 @@ PATH = Path(__file__).resolve().parents[1] / "app-gateway/dashboard/server.py"
 spec = importlib.util.spec_from_file_location("gateway_dashboard", PATH)
 dashboard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dashboard)
+AUDIT_PATH = PATH.parent.parent / "audit/collector.py"
+audit_spec = importlib.util.spec_from_file_location("gateway_audit_index", AUDIT_PATH)
+audit = importlib.util.module_from_spec(audit_spec)
+audit_spec.loader.exec_module(audit)
 
 TCP = """  sl  local_address rem_address   st
   0: F9C809C0:01BB 00000000:0000 0A
@@ -29,6 +34,54 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_indexed_pages_filters_anchor_and_retention(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            segment = path / "events-00000000000000000001.jsonl"
+            events = [{
+                "time": 1000 + index, "type": "accepted",
+                "remote": f"192.0.2.{index % 2}:443", "server_name": "App.Example",
+            } for index in range(83)]
+            segment.write_text("".join(json.dumps(event) + "\n" for event in events))
+            audit.Indexer(path).build({}, once=True)
+            first = dashboard.indexed_audit_page(path, {"page": ["1"], "page_size": ["25"]})
+            self.assertEqual((first["total"], first["pages"], len(first["events"])), (83, 4, 25))
+            self.assertEqual(first["events"][0]["time"], 1082)
+            last = dashboard.indexed_audit_page(path, {
+                "page": ["4"], "page_size": ["25"], "anchor": [first["anchor"]],
+            })
+            self.assertEqual((last["page"], len(last["events"]), last["events"][-1]["time"]), (4, 8, 1000))
+            selected = dashboard.indexed_audit_page(path, {
+                "page": ["1"], "endpoint": ["192.0.2.1"], "target": ["app.EXAMPLE"],
+                "start": ["1010"], "end": ["1021"],
+            })
+            self.assertEqual([event["time"] for event in selected["events"]], [1019, 1017, 1015, 1013, 1011])
+            with segment.open("a") as file:
+                file.write(json.dumps({**events[0], "time": 2000}) + "\n")
+            audit.Indexer(path).build({}, once=True)
+            stable = dashboard.indexed_audit_page(path, {"page": ["1"], "anchor": [first["anchor"]]})
+            self.assertEqual(stable["total"], 83)
+            self.assertEqual(dashboard.indexed_audit_page(path, {"page": ["1"]})["total"], 84)
+            segment.unlink()
+            audit.Indexer(path).build({}, once=True)
+            self.assertEqual(dashboard.indexed_audit_page(path, {"page": ["1"]})["total"], 0)
+
+    def test_indexed_query_validation_and_unready_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            audit.Indexer(path).build({}, once=True)
+            for query in (
+                {"page": ["0"]}, {"page": ["1"], "page_size": ["26"]},
+                {"page": ["1"], "start": ["nan"]}, {"page": ["1"], "start": ["2"], "end": ["1"]},
+                {"page": ["1"], "anchor": ["../../test:1"]}, {"page": ["1", "2"]},
+                {"page": ["1"], "unknown": ["x"]},
+            ):
+                with self.subTest(query=query), self.assertRaises(ValueError):
+                    dashboard.indexed_audit_page(path, query)
+            with closing(dashboard.sqlite3.connect(path / "index/events.sqlite3")) as db, db:
+                db.execute("UPDATE state SET ready = 0")
+            self.assertTrue(dashboard.indexed_audit_page(path, {"page": ["1"]})["indexing"])
+
     def test_site_code_in_snapshot(self):
         for code in ("LOM", "LOU", "OTHER"):
             with self.subTest(code=code):
@@ -171,6 +224,21 @@ class MetricsTests(unittest.TestCase):
                     headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])
+                    audit_dir = Path(directory) / "audit"
+                    audit_dir.mkdir()
+                    (audit_dir / "events-00000000000000000001.jsonl").write_text(json.dumps({
+                        "time": 1000, "type": "accepted", "remote": "192.0.2.1:443", "server_name": "app.test",
+                    }) + "\n")
+                    audit.Indexer(audit_dir).build({}, once=True)
+                    with mock.patch.object(dashboard, "AUDIT_DIR", audit_dir), mock.patch.object(dashboard, "AUDIT_ENABLED", True):
+                        headers, body = request("/api/connections?page=1&target=app")
+                        self.assertIn(b"200 OK", headers)
+                        self.assertEqual(json.loads(body)["total"], 1)
+                        with mock.patch.object(dashboard.Handler, "log_message") as log:
+                            request("/api/connections?page=1&endpoint=private-filter")
+                            self.assertNotIn("private-filter", str(log.call_args_list))
+                        headers, _ = request("/api/connections?page=1&page_size=11")
+                        self.assertIn(b"400", headers)
                     headers, body = request("/logo-light.svg")
                     self.assertIn(b"200 OK", headers)
                     self.assertIn(b"image/svg+xml", headers)
