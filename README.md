@@ -538,6 +538,11 @@ inspects TLS ClientHello SNI and forwards the unchanged TLS stream to the fixed 
 application certificates or application credentials. Appropriate DNS, network access, and application
 authentication and authorization are still required.
 
+![Clientless access: site DNS resolves the gateway and HTTPS passes through NetBird to the AWS ingress and internal apps](img/clientless-access-infographic.svg)
+
+[Open or download the clientless access infographic](img/clientless-access-infographic.svg). Application names are
+illustrative; access depends on the configured gateway allowlist and application authorization.
+
 The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
 deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
 to the configured site LAN address and TCP port; deployment does not publish ports, configure host routes, or manage

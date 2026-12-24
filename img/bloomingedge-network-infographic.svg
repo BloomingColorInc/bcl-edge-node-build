@@ -24,6 +24,10 @@
       <stop stop-color="#fff"/>
       <stop offset="1" stop-color="#fcf1f6"/>
     </linearGradient>
+    <radialGradient id="mesh-label-halo">
+      <stop offset=".45" stop-color="#fff" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="header-shade" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#000" stop-opacity=".04"/>
       <stop offset=".38" stop-color="#000" stop-opacity=".04"/>
@@ -88,11 +92,6 @@
     <path d="M1020 439 C1055 439 1065 417 1096 417"/>
     <path d="M1020 622 C1055 622 1065 636 1096 636"/>
   </g>
-  <g fill="#d50057">
-    <circle cx="504" cy="375" r="5"/><circle cx="504" cy="531" r="5"/><circle cx="504" cy="687" r="5"/>
-    <circle cx="1096" cy="417" r="5"/><circle cx="1096" cy="636" r="5"/>
-  </g>
-
   <g filter="url(#shadow)">
     <rect x="64" y="310" width="440" height="130" rx="18" class="card"/>
     <rect x="64" y="466" width="440" height="130" rx="18" class="card"/>
@@ -132,18 +131,40 @@
   <use href="#edge-node" x="431" y="653" width="52" height="42"/>
   <text x="457" y="715" text-anchor="middle" class="tiny">PLANNED</text>
 
-  <!-- Decorative mesh: links are conceptual and do not claim direct tunnels. -->
-  <g fill="none" stroke="#c99aaf" stroke-width="1.5" opacity=".8">
-    <path d="M655 382 L760 356 L878 373 L955 425 L956 608 L876 684 L743 699 L657 635 Z"/>
-    <path d="M655 382 L743 454 L760 356 L819 432 L878 373 L886 474 L955 425 M657 635 L743 582 L743 699 L819 630 L876 684 L886 581 L956 608"/>
-    <path d="M655 382 L657 635 M955 425 L956 608 M743 454 L743 582 M886 474 L886 581" stroke-dasharray="4 7"/>
+  <!-- Conceptual paths form a distributed fabric rather than a physical hub. -->
+  <g fill="none" stroke="#d50057" stroke-width="2" opacity=".55" stroke-linecap="round">
+    <path d="M590 414 C621 414 641 422 670 422 M590 531 C612 531 623 520 639 520 M590 648 C620 648 642 618 670 618"/>
+    <path d="M1020 439 C990 439 968 423 940 423 M1020 622 C989 622 968 617 940 617"/>
   </g>
-  <g fill="#d50057">
-    <circle cx="655" cy="382" r="5"/><circle cx="760" cy="356" r="4"/><circle cx="878" cy="373" r="5"/>
-    <circle cx="955" cy="425" r="5"/><circle cx="956" cy="608" r="5"/><circle cx="876" cy="684" r="5"/>
-    <circle cx="743" cy="699" r="4"/><circle cx="657" cy="635" r="5"/>
+  <circle cx="805" cy="520" r="166" fill="#ead1dc" opacity=".25"/>
+  <g fill="#b46f90" opacity=".16">
+    <path d="M698 432 L709 416 L730 405 L750 406 L760 417 L777 421 L770 432 L756 433 L747 443 L736 441 L729 454 L716 456 L709 447 L698 444 Z"/>
+    <path d="M729 564 L743 568 L752 578 L764 582 L761 594 L754 602 L749 619 L740 630 L735 615 L736 601 L728 590 L724 577 Z"/>
+    <path d="M856 415 L872 407 L891 410 L901 418 L915 421 L922 432 L912 439 L900 436 L893 444 L880 439 L871 443 L859 434 L848 431 Z"/>
+    <path d="M865 451 L880 445 L894 451 L901 465 L895 478 L897 492 L887 505 L879 515 L871 502 L868 486 L859 476 L857 461 Z"/>
   </g>
-  <rect x="651" y="432" width="308" height="195" rx="21" fill="#fff" stroke="#eadde3"/>
+  <g fill="none" stroke="#a9708b" stroke-linecap="round">
+    <circle cx="805" cy="520" r="166" stroke-width="1.8" opacity=".7"/>
+    <g stroke-width="1.2" opacity=".48">
+      <path d="M805 354 C707 386 707 654 805 686 M805 354 C903 386 903 654 805 686"/>
+      <path d="M666 430 Q805 478 944 430 M644 480 Q805 523 966 480
+               M639 520 Q805 558 971 520 M644 560 Q805 600 966 560 M666 610 Q805 657 944 610"/>
+    </g>
+    <g stroke-width="1.4" opacity=".65">
+      <path d="M670 422 Q735 447 805 354 Q875 449 940 423"/>
+      <path d="M670 618 Q738 593 805 686 Q873 592 940 617"/>
+      <path d="M670 422 Q702 471 639 520 Q703 573 670 618 M940 423 Q908 470 971 520 Q908 571 940 617"/>
+    </g>
+  </g>
+  <ellipse cx="805" cy="522" rx="178" ry="154" fill="url(#mesh-label-halo)"/>
+  <g fill="#d50057" stroke="#fff" stroke-width="2">
+    <circle cx="670" cy="422" r="5"/><circle cx="750" cy="363" r="4"/>
+    <circle cx="805" cy="354" r="4"/><circle cx="860" cy="363" r="4"/>
+    <circle cx="940" cy="423" r="5"/><circle cx="971" cy="520" r="4"/>
+    <circle cx="940" cy="617" r="5"/><circle cx="860" cy="677" r="4"/>
+    <circle cx="805" cy="686" r="4"/><circle cx="750" cy="677" r="4"/>
+    <circle cx="670" cy="618" r="5"/><circle cx="639" cy="520" r="5"/>
+  </g>
   <svg x="771.5" y="447" width="67" height="50" viewBox="0 0 31 23" aria-hidden="true">
     <path d="M21.4631 0.523438C17.8173 0.857913 16.0028 2.95675 15.3171 4.01871L4.66406 22.4734H17.5163L30.1929 0.523438H21.4631Z" fill="#F68330"/>
     <path d="M17.5265 22.4737L0 3.88525C0 3.88525 19.8177 -1.44128 21.7493 15.1738L17.5265 22.4737Z" fill="#F68330"/>
@@ -175,6 +196,14 @@
   <text x="1128" y="678" class="body">Caddy ingress + applications</text>
   <text x="1128" y="709" class="body">Access through approved routes</text>
 
+  <g fill="#d50057" stroke="#fff" stroke-width="2">
+    <circle cx="504" cy="375" r="5"/><circle cx="590" cy="414" r="5"/>
+    <circle cx="504" cy="531" r="5"/><circle cx="590" cy="531" r="5"/>
+    <circle cx="504" cy="687" r="5"/><circle cx="590" cy="648" r="5"/>
+    <circle cx="1020" cy="439" r="5"/><circle cx="1096" cy="417" r="5"/>
+    <circle cx="1020" cy="622" r="5"/><circle cx="1096" cy="636" r="5"/>
+  </g>
+
   <text x="64" y="800" class="small">Conceptual view · Optional components and future sites are not a live deployment inventory.</text>
   <rect x="64" y="834" width="1472" height="202" rx="22" fill="#fff" stroke="#e7dde2"/>
   <rect x="64" y="834" width="8" height="202" rx="4" fill="#d50057"/>
@@ -191,9 +220,9 @@
   <text x="598" y="977" class="body">routes, administrators, and services.</text>
 
   <text x="1088" y="880" class="label">03  /  EXTEND PRIVATELY</text>
-  <text x="1088" y="918" class="feature">Cloud as a private extension</text>
-  <text x="1088" y="950" class="body">Overlay access does not require public</text>
-  <text x="1088" y="977" class="body">application listeners.</text>
+  <text x="1088" y="918" class="feature">Internal apps stay private</text>
+  <text x="1088" y="950" class="body">Internal applications are not exposed</text>
+  <text x="1088" y="977" class="body">to the public internet.</text>
 
   <text x="64" y="1081" class="tiny">Access depends on approved routes, DNS, NetBird policies, firewalls, and application authorization.</text>
   <text x="1536" y="1081" text-anchor="end" class="tiny">BLOOMINGEDGE  /  NETWORK OVERVIEW</text>
