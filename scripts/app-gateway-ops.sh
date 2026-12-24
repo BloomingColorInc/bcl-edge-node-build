@@ -1411,6 +1411,7 @@ cmd_audit_logs() {
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
   local choice site hostname current_year
+  local EDGE_NODE_ACTION_TITLE=""
   local -a action_lines=()
   action_lines+=("$(ui_menu_item 1 "Status")")
   action_lines+=("$(ui_menu_item 2 "Initialize site configuration")")
@@ -1436,6 +1437,7 @@ menu() {
   action_lines+=("$(ui_menu_item e "Enable gateway in configuration")")
   action_lines+=("$(ui_menu_item d "Disable gateway in configuration")")
   while true; do
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     current_year="$(date +%Y)"
     ui_panel_with_corner "BloomingEdge Node Operations" \
@@ -1447,11 +1449,12 @@ menu() {
       "b) Back to main menu    q) Quit"
     read -r -p "Select action > " choice
     case "$choice" in
-      1) cmd_status ;;
-      2) read -r -p "Site code (LOU/LOM) > " site; cmd_init --site "$site" ;;
-      3) list_catalog ;;
-      4) list_enabled ;;
+      1) ui_action_header "Gateway: Status"; cmd_status ;;
+      2) ui_action_header "Gateway: Initialize Site Configuration"; read -r -p "Site code (LOU/LOM) > " site; cmd_init --site "$site" ;;
+      3) ui_action_header "Gateway: Application Catalog"; list_catalog ;;
+      4) ui_action_header "Gateway: List Enabled Applications"; list_enabled ;;
       5)
+        ui_action_header "Gateway: Enable Application"
         read -r -p "Approved hostname > " hostname
         read -r -p "Enable test application if this hostname is classified as test? [y/N] " choice
         if [[ "$choice" == "y" || "$choice" == "Y" ]]; then
@@ -1460,23 +1463,23 @@ menu() {
           cmd_enable_hostname "$hostname"
         fi
         ;;
-      6) read -r -p "Hostname > " hostname; cmd_disable_hostname "$hostname" ;;
-      7) cmd_validate ;;
-      8) cmd_preflight ;;
-      9) cmd_baseline ;;
-      10) cmd_build ;;
-      11) cmd_deploy ;;
-      12) cmd_stop ;;
-      13) cmd_restart ;;
-      14) cmd_logs ;;
-      15) cmd_test ;;
-      16) cmd_verify ;;
-      17) cmd_rollback ;;
-      18) cmd_remove ;;
-      19) cmd_allow_gateway_ports ;;
+      6) ui_action_header "Gateway: Disable Application"; read -r -p "Hostname > " hostname; cmd_disable_hostname "$hostname" ;;
+      7) ui_action_header "Gateway: Validate Configuration"; cmd_validate ;;
+      8) ui_action_header "Gateway: Preflight"; cmd_preflight ;;
+      9) ui_action_header "Gateway: Capture Infrastructure Baseline"; cmd_baseline ;;
+      10) ui_action_header "Gateway: Build Pinned Image"; cmd_build ;;
+      11) ui_action_header "Gateway: Deploy/Apply Configuration"; cmd_deploy ;;
+      12) ui_action_header "Gateway: Stop"; cmd_stop ;;
+      13) ui_action_header "Gateway: Restart"; cmd_restart ;;
+      14) ui_action_header "Gateway: View Logs"; cmd_logs ;;
+      15) ui_action_header "Gateway: Test TLS/SNI Behavior"; cmd_test ;;
+      16) ui_action_header "Gateway: Verify Infrastructure Continuity"; cmd_verify ;;
+      17) ui_action_header "Gateway: Roll Back"; cmd_rollback ;;
+      18) ui_action_header "Gateway: Remove Container"; cmd_remove ;;
+      19) ui_action_header "Gateway: Allow Ports on LAN"; cmd_allow_gateway_ports ;;
       20) bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu || warn "Dashboard menu exited with an error." ;;
-      e) cmd_gateway_enable ;;
-      d) cmd_gateway_disable ;;
+      e) ui_action_header "Gateway: Enable in Configuration"; cmd_gateway_enable ;;
+      d) ui_action_header "Gateway: Disable in Configuration"; cmd_gateway_disable ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) warn "Unknown selection" ;;

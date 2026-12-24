@@ -24,6 +24,15 @@ case "$*" in
   'context show') printf 'default\n' ;;
   'context inspect default --format {{.Endpoints.docker.Host}}') printf '%s\n' "${MOCK_ENDPOINT:-unix:///var/run/docker.sock}" ;;
   'compose version') exit 0 ;;
+  ps*)
+    if [[ "${MOCK_PS_FAIL:-0}" == 1 ]]; then
+      printf '%s\n' 'Docker access denied' >&2
+      exit 1
+    fi
+    if [[ "${MOCK_PS_EMPTY:-0}" == 0 ]]; then
+      printf '%s\n' 'dashboard-web: Up 5 minutes' 'dashboard-metrics: Exited (1) 2 minutes ago'
+    fi
+    ;;
   run*hash-password*)
     if [[ "${DASHBOARD_TEST_REAL_CADDY:-0}" == 1 ]]; then exec "$REAL_DOCKER" "$@"; fi
     IFS= read -r ignored_password
@@ -53,6 +62,7 @@ chmod +x "$TEST_ROOT/bin/docker"
 cat > "$TEST_ROOT/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1" == -A ]] || exit 1
+printf 'sudo %s\n' "$*" >> "$MOCK_LOG"
 shift
 export MOCK_SUDO_ACTIVE=1
 exec "$@"
@@ -64,9 +74,30 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 dashboard status > "$TEST_ROOT/output"
 grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/output" || fail "status project"
+if grep -q 'Action:' "$TEST_ROOT/output"; then fail "direct status must not show a menu action header"; fi
 grep -Fq -- '--project-name edge-app-gateway-dashboard' "$MOCK_LOG" || fail "project isolation"
 grep -Fq -- "--file $TEST_ROOT/docker-compose.gateway-dashboard.yml ps --all" "$MOCK_LOG" || fail "status command"
 [[ ! -e "$TEST_ROOT/.env" ]] || fail "direct dashboard dispatch must not create .env"
+
+: > "$MOCK_LOG"
+dashboard menu-status > "$TEST_ROOT/brief-output"
+grep -Fq 'dashboard-web: Up 5 minutes' "$TEST_ROOT/brief-output" || fail "brief running container"
+grep -Fq 'dashboard-metrics: Exited (1) 2 minutes ago' "$TEST_ROOT/brief-output" || fail "brief stopped container"
+grep -Fq 'ps -a --filter label=com.docker.compose.project=edge-app-gateway-dashboard --format {{.Names}}: {{.Status}}' "$MOCK_LOG" || fail "brief project filter and format"
+if grep -q '^sudo ' "$MOCK_LOG"; then fail "menu summary must not prompt for sudo"; fi
+MOCK_PS_EMPTY=1 dashboard menu-status > "$TEST_ROOT/brief-output"
+grep -Fq 'No dashboard containers found.' "$TEST_ROOT/brief-output" || fail "empty dashboard summary"
+MOCK_PS_FAIL=1 dashboard menu-status > "$TEST_ROOT/brief-output"
+grep -Fq 'Status unavailable: Docker access denied' "$TEST_ROOT/brief-output" || fail "dashboard summary must show Docker errors"
+: > "$MOCK_LOG"
+MOCK_ENDPOINT=tcp://example:2375 dashboard menu-status > "$TEST_ROOT/brief-output"
+grep -Fq 'Status unavailable:' "$TEST_ROOT/brief-output" || fail "remote Docker summary must be unavailable"
+if grep -q '^ps ' "$MOCK_LOG"; then fail "menu summary must not query a remote Docker daemon"; fi
+: > "$MOCK_LOG"
+DOCKER_CONTEXT=default DOCKER_HOST=unix:///tmp/docker.sock MOCK_ENDPOINT=tcp://example:2375 \
+  dashboard menu-status > "$TEST_ROOT/brief-output"
+grep -Fq 'Status unavailable:' "$TEST_ROOT/brief-output" || fail "remote context must not be masked by Docker host"
+if grep -q '^ps ' "$MOCK_LOG"; then fail "menu summary must reject a remote Docker context"; fi
 
 : > "$MOCK_LOG"
 if dashboard deploy > /dev/null 2>&1; then fail "deploy must require confirmation"; fi
@@ -156,14 +187,51 @@ if command -v script >/dev/null 2>&1; then
   export TERM=dumb NO_COLOR=1 EDGE_NODE_OPS_DASHBOARD_CLEAR=0
   printf '1\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/menu-output"
   grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/menu-output" || fail "menu dispatches status"
+  grep -Fq 'dashboard-web: Up 5 minutes' "$TEST_ROOT/menu-output" || fail "dashboard menu shows brief status"
   : > "$MOCK_LOG"
   printf '3\nn\nn\nn\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/cancel-output" 2>&1
   grep -q 'Cancelled' "$TEST_ROOT/cancel-output" || fail "menu should report cancellation"
-  [[ ! -s "$MOCK_LOG" ]] || fail "cancelled menu deployment contacted Docker"
+  if grep -Eq '^run |^compose .* (up|rm|start|stop|restart)' "$MOCK_LOG"; then fail "cancelled menu deployment mutated Docker"; fi
+  printf 'q\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/main-brief-output"
+  grep -Fq 'dashboard-web: Up 5 minutes' "$TEST_ROOT/main-brief-output" || fail "main menu shows brief status"
   printf '12\n1\n\nb\nq\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/main-menu-output"
   grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/main-menu-output" || fail "main menu opens dashboard"
   printf '20\n1\n\nb\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-ops.sh' menu" /dev/null > "$TEST_ROOT/gateway-menu-output"
   grep -q 'Dashboard Compose project: edge-app-gateway-dashboard' "$TEST_ROOT/gateway-menu-output" || fail "gateway menu opens dashboard"
+  cat > "$TEST_ROOT/bin/tput" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  clear) printf '__TEST_SCREEN_CLEAR__\n' ;;
+  cols) printf '96\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$TEST_ROOT/bin/tput"
+  assert_action_screen() {
+    awk -v header="$2" -v body="$3" -v trigger="${4:-Select action >}" '
+      index($0, trigger) { selected=1; cleared=0; headed=0 }
+      selected && /__TEST_SCREEN_CLEAR__/ { cleared=1 }
+      selected && index($0, header) && cleared { headed=1 }
+      selected && index($0, body) && headed { found=1 }
+      END { exit !found }
+    ' "$1" || fail "screen clear and action header must precede $3"
+  }
+  printf '1\n\nb\n' | TERM=xterm EDGE_NODE_OPS_DASHBOARD_CLEAR=1 timeout 30 \
+    script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/dashboard-action-output"
+  assert_action_screen "$TEST_ROOT/dashboard-action-output" "Action: Gateway Dashboard: Status" "Dashboard Compose project:"
+  if printf '2\nINVALID\n' | TERM=xterm EDGE_NODE_OPS_DASHBOARD_CLEAR=1 timeout 30 \
+    script -qec "bash '$TEST_ROOT/scripts/app-gateway-ops.sh' menu" /dev/null > "$TEST_ROOT/gateway-action-output" 2>&1; then
+    fail "invalid gateway site should be rejected"
+  fi
+  assert_action_screen "$TEST_ROOT/gateway-action-output" "Action: Gateway: Initialize Site Configuration" "Site code (LOU/LOM)"
+  printf '3\n3\nn\n\nb\nq\n' | TERM=xterm EDGE_NODE_OPS_DASHBOARD_CLEAR=1 timeout 30 \
+    script -qec "bash '$TEST_ROOT/scripts/edge-node-ops.sh' menu" /dev/null > "$TEST_ROOT/portainer-action-output"
+  assert_action_screen "$TEST_ROOT/portainer-action-output" "Action: Portainer: Stop" "Stop Portainer container"
+  TERM=xterm EDGE_NODE_OPS_DASHBOARD_CLEAR=1 timeout 30 script -qec \
+    "bash -c 'source \"$TEST_ROOT/scripts/edge-node-ui.sh\"; ui_action_header \"Test Action\"; ui_clear; printf \"ACTION_BODY\\n\"'" \
+    /dev/null > "$TEST_ROOT/repeated-clear-output"
+  [[ "$(grep -c 'Action: Test Action' "$TEST_ROOT/repeated-clear-output")" -eq 2 ]] || fail "action header must survive a subsequent clear"
+  assert_action_screen "$TEST_ROOT/repeated-clear-output" "Action: Test Action" "ACTION_BODY" "__TEST_SCREEN_CLEAR__"
   if [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]; then
     rm -f "$TEST_ROOT/app-gateway/dashboard.env" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" \
       "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" "$TEST_ROOT/app-gateway/dashboard-private/tls/key.pem"
@@ -249,9 +317,11 @@ EOF
     : > "$MOCK_GATEWAY_LOG"; : > "$MOCK_LOG"
     printf '10\nn\n\nb\n' | timeout 30 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/audit-cancel-output" 2>&1
     grep -q 'Cancelled' "$TEST_ROOT/audit-cancel-output" || fail "logging menu cancellation"
-    [[ ! -s "$MOCK_GATEWAY_LOG" && ! -s "$MOCK_LOG" ]] || fail "cancelled logging setup ran commands"
+    [[ ! -s "$MOCK_GATEWAY_LOG" ]] || fail "cancelled logging setup ran gateway commands"
+    if grep -Eq '^run |^compose |^sudo ' "$MOCK_LOG"; then fail "cancelled logging setup ran Docker actions"; fi
     grep -Fxq 'APP_GATEWAY_AUDIT_ENABLED=false' "$TEST_ROOT/app-gateway/gateway.env" || fail "cancelled logging setup changed config"
 
+    : > "$MOCK_LOG"
     if printf 'y\n' | MOCK_GATEWAY_FAIL=preflight timeout 30 script -qec \
       "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-logging" /dev/null > "$TEST_ROOT/audit-failure-output" 2>&1; then
       fail "failed gateway preflight must stop logging setup"

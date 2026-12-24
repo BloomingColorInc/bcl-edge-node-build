@@ -473,6 +473,43 @@ cmd_status() {
   printf '%s\n' "Container state does not verify HTTPS, authentication, or gateway application health."
 }
 
+show_menu_status() {
+  local context endpoint output
+  local -a lines=()
+  if ! command -v docker >/dev/null 2>&1; then
+    ui_panel_compact "Gateway Dashboard Containers" "magenta" "Status unavailable: Docker CLI is not installed."
+    return
+  fi
+  if [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != unix://* ]]; then
+    ui_panel_compact "Gateway Dashboard Containers" "magenta" "Status unavailable: Docker endpoint is not local."
+    return
+  fi
+  if ! context="$(docker context show 2>&1)" || \
+     ! endpoint="$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}' 2>&1)"; then
+    ui_panel_compact "Gateway Dashboard Containers" "magenta" "Status unavailable: Docker context could not be inspected."
+    return
+  fi
+  if [[ -n "${DOCKER_CONTEXT:-}" && ( "$context" != "$DOCKER_CONTEXT" || "$endpoint" != unix://* ) ]] || \
+     [[ "${DOCKER_HOST:-$endpoint}" != unix://* ]]; then
+    ui_panel_compact "Gateway Dashboard Containers" "magenta" "Status unavailable: Docker endpoint is not local or context mismatched."
+    return
+  fi
+  if ! output="$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT_NAME" \
+    --format '{{.Names}}: {{.Status}}' 2>&1)"; then
+    output="${output%%$'\n'*}"
+    [[ -n "$output" ]] || output="Docker query failed."
+    ui_panel_compact "Gateway Dashboard Containers" "magenta" \
+      "Status unavailable: $output" "Select dashboard Status for a privileged check."
+    return
+  fi
+  if [[ -n "$output" ]]; then
+    mapfile -t lines <<< "$output"
+  else
+    lines=("No dashboard containers found.")
+  fi
+  ui_panel_compact "Gateway Dashboard Containers" "magenta" "${lines[@]}"
+}
+
 cmd_deploy() {
   WIZARD_ENABLE_AUDIT=false
   if [[ -t 0 && $# -eq 0 ]]; then
@@ -545,14 +582,16 @@ cmd_logs() {
 
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
-  local choice
+  local choice action_label EDGE_NODE_ACTION_TITLE=""
   local -a command=()
   while true; do
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     ui_panel_with_corner "BloomingEdge Node Operations" \
       "Beta Version $(date +%Y) - Blooming Color, Inc" "bright_magenta" \
       "Operations Console • Gateway Dashboard" \
       "Read-only monitoring; separate project: $PROJECT_NAME."
+    show_menu_status
     ui_panel "Dashboard Actions" "bright_magenta" \
       "$(ui_menu_item 1 "Status")" \
       "$(ui_menu_item 2 "Validate configuration")" \
@@ -567,21 +606,22 @@ menu() {
     ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
     read -r -p "Select action > " choice
     case "$choice" in
-      1) command=(status) ;;
-      2) command=(validate) ;;
-      3) command=(deploy) ;;
-      4) command=(start) ;;
-      5) command=(stop) ;;
-      6) command=(restart) ;;
-      7) command=(logs) ;;
-      8) command=(logs --follow) ;;
-      9) command=(remove) ;;
-      10) command=(enable-logging) ;;
+      1) command=(status); action_label="Status" ;;
+      2) command=(validate); action_label="Validate Configuration" ;;
+      3) command=(deploy); action_label="Deploy/Redeploy" ;;
+      4) command=(start); action_label="Start" ;;
+      5) command=(stop); action_label="Stop" ;;
+      6) command=(restart); action_label="Restart" ;;
+      7) command=(logs); action_label="View Logs" ;;
+      8) command=(logs --follow); action_label="Follow Logs" ;;
+      9) command=(remove); action_label="Remove Containers" ;;
+      10) command=(enable-logging); action_label="Enable Gateway Connection Logging" ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
     esac
     if ((${#command[@]})); then
+      ui_action_header "Gateway Dashboard: $action_label"
       bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" "${command[@]}" || printf 'WARN: Dashboard action did not complete.\n' >&2
     fi
     read -r -p "Press Enter to continue..." _
@@ -593,6 +633,7 @@ main() {
   shift || true
   case "$command" in
     status) cmd_status "$@" ;;
+    menu-status) [[ $# -eq 0 ]] || die "Usage: menu-status"; show_menu_status ;;
     validate) cmd_validate "$@" ;;
     deploy|redeploy|apply) cmd_deploy "$@" ;;
     start|stop|restart|remove) cmd_mutate "$command" "$@" ;;

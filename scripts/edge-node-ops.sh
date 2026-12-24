@@ -598,8 +598,10 @@ librenms_stack_logs() {
 }
 
 librenms_stack_menu() {
+  local EDGE_NODE_ACTION_TITLE=""
   while true; do
     [[ "${MAIN_MENU_REQUESTED}" == "1" ]] && return 0
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     ui_panel_compact "LibreNMS Stack Operations" "magenta" \
       "Compose file: ${COMPOSE_FILE}" \
@@ -618,12 +620,12 @@ librenms_stack_menu() {
     local choice
     read -r -p "Select action > " choice
     case "$choice" in
-      1) if ! librenms_stack_status; then warn "Status check failed."; fi; pause ;;
-      2) if ! librenms_stack_up; then warn "Stack start failed."; fi; pause ;;
-      3) if ! librenms_stack_down; then warn "Stack stop failed."; fi; pause ;;
-      4) if ! librenms_stack_restart; then warn "Stack restart failed."; fi; pause ;;
-      5) if ! librenms_stack_pull; then warn "Image pull failed."; fi; pause ;;
-      6) if ! librenms_stack_logs; then warn "Log retrieval failed."; fi; pause ;;
+      1) ui_action_header "LibreNMS Stack: Status"; if ! librenms_stack_status; then warn "Status check failed."; fi; pause ;;
+      2) ui_action_header "LibreNMS Stack: Start"; if ! librenms_stack_up; then warn "Stack start failed."; fi; pause ;;
+      3) ui_action_header "LibreNMS Stack: Stop"; if ! librenms_stack_down; then warn "Stack stop failed."; fi; pause ;;
+      4) ui_action_header "LibreNMS Stack: Restart"; if ! librenms_stack_restart; then warn "Stack restart failed."; fi; pause ;;
+      5) ui_action_header "LibreNMS Stack: Pull Images"; if ! librenms_stack_pull; then warn "Image pull failed."; fi; pause ;;
+      6) ui_action_header "LibreNMS Stack: View Logs"; if ! librenms_stack_logs; then warn "Log retrieval failed."; fi; pause ;;
       b|B) return ;;
       m|M|h|H) request_main_menu; return ;;
       q|Q) exit 0 ;;
@@ -759,8 +761,10 @@ portainer_open_ui() {
 }
 
 portainer_stack_menu() {
+  local EDGE_NODE_ACTION_TITLE=""
   while true; do
     [[ "${MAIN_MENU_REQUESTED}" == "1" ]] && return 0
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     ui_panel_compact "Portainer Stack Operations" "magenta" \
       "Container: $(portainer_container_name)" \
@@ -778,12 +782,12 @@ portainer_stack_menu() {
     local choice
     read -r -p "Select action > " choice
     case "$choice" in
-      1) if ! portainer_status; then warn "Status check failed."; fi; pause ;;
-      2) if ! portainer_start; then warn "Container start failed."; fi; pause ;;
-      3) if ! portainer_stop; then warn "Container stop failed."; fi; pause ;;
-      4) if ! portainer_restart; then warn "Container restart failed."; fi; pause ;;
-      5) if ! portainer_logs; then warn "Log retrieval failed."; fi; pause ;;
-      6) if ! portainer_open_ui; then warn "UI information retrieval failed."; fi; pause ;;
+      1) ui_action_header "Portainer: Status"; if ! portainer_status; then warn "Status check failed."; fi; pause ;;
+      2) ui_action_header "Portainer: Start"; if ! portainer_start; then warn "Container start failed."; fi; pause ;;
+      3) ui_action_header "Portainer: Stop"; if ! portainer_stop; then warn "Container stop failed."; fi; pause ;;
+      4) ui_action_header "Portainer: Restart"; if ! portainer_restart; then warn "Container restart failed."; fi; pause ;;
+      5) ui_action_header "Portainer: View Logs"; if ! portainer_logs; then warn "Log retrieval failed."; fi; pause ;;
+      6) ui_action_header "Portainer: UI Information"; if ! portainer_open_ui; then warn "UI information retrieval failed."; fi; pause ;;
       b|B) return ;;
       m|M|h|H) request_main_menu; return ;;
       q|Q) exit 0 ;;
@@ -865,8 +869,10 @@ netbird_service_restart() {
 }
 
 netbird_menu() {
+  local EDGE_NODE_ACTION_TITLE=""
   while true; do
     [[ "${MAIN_MENU_REQUESTED}" == "1" ]] && return 0
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     ui_panel_compact "NetBird Operations" "magenta" \
       "Manage peer enrollment and runtime service state."
@@ -881,10 +887,10 @@ netbird_menu() {
     local choice
     read -r -p "Select action > " choice
     case "$choice" in
-      1) if ! netbird_status; then warn "NetBird status check failed."; fi; pause ;;
-      2) if ! netbird_up_with_key; then warn "NetBird enroll command failed."; fi; pause ;;
-      3) if ! netbird_disconnect; then warn "NetBird disconnect failed."; fi; pause ;;
-      4) if ! netbird_service_restart; then warn "NetBird restart failed."; fi; pause ;;
+      1) ui_action_header "NetBird: Status and Service Details"; if ! netbird_status; then warn "NetBird status check failed."; fi; pause ;;
+      2) ui_action_header "NetBird: Enroll/Re-Enroll Peer"; if ! netbird_up_with_key; then warn "NetBird enroll command failed."; fi; pause ;;
+      3) ui_action_header "NetBird: Disconnect Peer"; if ! netbird_disconnect; then warn "NetBird disconnect failed."; fi; pause ;;
+      4) ui_action_header "NetBird: Restart Service"; if ! netbird_service_restart; then warn "NetBird restart failed."; fi; pause ;;
       b|B) return ;;
       m|M|h|H) request_main_menu; return ;;
       q|Q) exit 0 ;;
@@ -1150,8 +1156,10 @@ librenms_poller_remove() {
 }
 
 librenms_poller_menu() {
+  local EDGE_NODE_ACTION_TITLE=""
   while true; do
     [[ "${MAIN_MENU_REQUESTED}" == "1" ]] && return 0
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     ui_panel_compact "LibreNMS Poller Agent" "magenta" \
       "Manage distributed poller deployment for AWS Triad LibreNMS." \
@@ -1167,10 +1175,10 @@ librenms_poller_menu() {
     local choice
     read -r -p "Select action > " choice
     case "$choice" in
-      1) if ! librenms_poller_status; then warn "Status check failed."; fi; pause ;;
-      2) if ! librenms_poller_deploy; then warn "Poller deploy failed."; fi; pause ;;
-      3) if ! librenms_poller_logs; then warn "Log retrieval failed."; fi; pause ;;
-      4) if ! librenms_poller_remove; then warn "Poller removal failed."; fi; pause ;;
+      1) ui_action_header "LibreNMS Poller: Container Status"; if ! librenms_poller_status; then warn "Status check failed."; fi; pause ;;
+      2) ui_action_header "LibreNMS Poller: Deploy/Re-Deploy"; if ! librenms_poller_deploy; then warn "Poller deploy failed."; fi; pause ;;
+      3) ui_action_header "LibreNMS Poller: View Logs"; if ! librenms_poller_logs; then warn "Log retrieval failed."; fi; pause ;;
+      4) ui_action_header "LibreNMS Poller: Remove Agent"; if ! librenms_poller_remove; then warn "Poller removal failed."; fi; pause ;;
       b|B) return ;;
       m|M|h|H) request_main_menu; return ;;
       q|Q) exit 0 ;;
@@ -1434,13 +1442,16 @@ collect_desktop_chrome_diagnostics() {
 }
 
 main_menu() {
+  local EDGE_NODE_ACTION_TITLE=""
   check_required_files
 
   while true; do
     [[ "${MAIN_MENU_REQUESTED}" == "1" ]] && MAIN_MENU_REQUESTED=0
+    EDGE_NODE_ACTION_TITLE=""
     ui_clear
     print_header
     show_node_snapshot_lines
+    bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu-status
     ui_panel "Main Actions" "bright_magenta" \
       "$(ui_menu_item 1 "Run Bootstrap Wizard")" \
       "$(ui_menu_item 2 "LibreNMS Poller Agent")" \
@@ -1459,16 +1470,16 @@ main_menu() {
     local choice
     read -r -p "Select action > " choice
     case "$choice" in
-      1) if ! run_bootstrap_wizard; then warn "Bootstrap wizard failed."; fi; pause ;;
+      1) ui_action_header "Bootstrap Wizard"; if ! run_bootstrap_wizard; then warn "Bootstrap wizard failed."; fi; pause ;;
       2) librenms_poller_menu ;;
       3) portainer_stack_menu ;;
       4) netbird_menu ;;
-      5) if ! quick_health_check; then warn "Health check reported errors."; fi; pause ;;
-      6) if ! run_bootstrap_wizard yes; then warn "Repair bootstrap wizard failed."; fi; pause ;;
-      7) if ! collect_desktop_chrome_diagnostics; then warn "Diagnostics collection failed."; fi; pause ;;
-      8) if ! network_interface_report; then warn "Network interface report failed."; fi; pause ;;
-      9) if ! network_interface_report_save; then warn "Network report save failed."; fi; pause ;;
-      10) if ! edge_repo_update; then warn "Repository update failed."; fi; pause ;;
+      5) ui_action_header "Quick Health Check"; if ! quick_health_check; then warn "Health check reported errors."; fi; pause ;;
+      6) ui_action_header "Bootstrap Repair Mode"; if ! run_bootstrap_wizard yes; then warn "Repair bootstrap wizard failed."; fi; pause ;;
+      7) ui_action_header "Collect Desktop/Chrome Diagnostics"; if ! collect_desktop_chrome_diagnostics; then warn "Diagnostics collection failed."; fi; pause ;;
+      8) ui_action_header "Network Interface Report"; if ! network_interface_report; then warn "Network interface report failed."; fi; pause ;;
+      9) ui_action_header "Save Network Interface Report"; if ! network_interface_report_save; then warn "Network report save failed."; fi; pause ;;
+      10) ui_action_header "Update Edge Repo"; if ! edge_repo_update; then warn "Repository update failed."; fi; pause ;;
       11) bash "$SCRIPT_DIR/app-gateway-ops.sh" menu ;;
       12) bash "$SCRIPT_DIR/app-gateway-dashboard-ops.sh" menu || warn "Dashboard menu exited with an error." ;;
       q|Q) echo "Exiting edge-node-ops."; exit 0 ;;

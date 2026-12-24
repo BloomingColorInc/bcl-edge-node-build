@@ -248,6 +248,7 @@ bash scripts/edge-node-ops.sh
 Use option `1) Run Bootstrap Wizard` for normal provisioning. Use option `6) Run Bootstrap in Repair Mode` when you need to re-apply desktop, XRDP, NetBird, or Portainer-related configuration.
 
 The menu is the preferred path because it gives you a guided bootstrap workflow, shows live node state before and after provisioning, and provides a built-in quick health check once bootstrap completes.
+By default, menu actions clear the screen and display an action-specific header before prompts or output.
 
 Before bootstrap, the menu provides environment and node-state context so you can verify you are on the expected host:
 

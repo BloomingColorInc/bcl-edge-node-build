@@ -73,15 +73,22 @@ ui_dimmer_color() {
 }
 
 ui_clear() {
-  [[ "${EDGE_NODE_OPS_DASHBOARD_CLEAR}" == "1" ]] || return 0
-
-  if [[ -w /dev/tty ]]; then
-    tput clear >/dev/tty 2>/dev/null || printf '\033[2J\033[H' >/dev/tty
-    return 0
+  if [[ "${EDGE_NODE_OPS_DASHBOARD_CLEAR}" == "1" ]]; then
+    if [[ -w /dev/tty ]]; then
+      tput clear >/dev/tty 2>/dev/null || printf '\033[2J\033[H' >/dev/tty
+    elif [[ -t 1 ]]; then
+      tput clear 2>/dev/null || printf '\033[2J\033[H'
+    fi
   fi
 
-  [[ -t 1 ]] || return 0
-  tput clear 2>/dev/null || printf '\033[2J\033[H'
+  if [[ -n "${EDGE_NODE_ACTION_TITLE:-}" ]]; then
+    ui_panel_compact "BloomingEdge Node Operations" "bright_magenta" "Action: ${EDGE_NODE_ACTION_TITLE}"
+  fi
+}
+
+ui_action_header() {
+  EDGE_NODE_ACTION_TITLE="$1"
+  ui_clear
 }
 
 ui_terminal_width() {
