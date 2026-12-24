@@ -32,6 +32,14 @@ esac
 EOF
 cat > "$TEST_ROOT/mock-bin/sudo" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "-A" ]]; then
+  shift
+  printf 'askpass %s\n' "$*" >> "$MOCK_SUDO_LOG"
+  if [[ "${MOCK_SUDO_DENIED:-}" == "1" ]]; then
+    printf 'sudo authorization denied\n' >&2
+    exit 1
+  fi
+fi
 if [[ "${1:-}" == "-v" ]]; then
   printf 'authenticated\n' >> "$MOCK_SUDO_LOG"
   exit 0
@@ -223,6 +231,52 @@ bash -c '
   run_compose() { [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true && "$*" == "logs --tail 200 --follow audit-collector" ]]; }
   cmd_audit_logs --follow
 ' _ "$SOURCE_ROOT" || fail_test "audit-logs must target only the collector even after logging is disabled"
+
+if ((EUID != 0)); then
+  ufw_output="$(bash -c 'source "$1/scripts/app-gateway-ops.sh"; ufw_status' _ "$SOURCE_ROOT")" \
+    || fail_test "preflight UFW status should use sudo askpass"
+  grep -Fxq 'Status: active' <<< "$ufw_output" || fail_test "preflight should show the UFW status"
+  grep -Fxq 'askpass ufw status verbose' "$MOCK_SUDO_LOG" \
+    || fail_test "preflight must elevate only the read-only UFW status command"
+  if MOCK_SUDO_DENIED=1 bash -c 'source "$1/scripts/app-gateway-ops.sh"; ufw_status' _ "$SOURCE_ROOT" \
+    >"$TEST_ROOT/ufw-denied-output" 2>&1; then
+    fail_test "denied UFW status authorization must not report success"
+  fi
+  grep -Fq 'sudo authorization denied' "$TEST_ROOT/ufw-denied-output" \
+    || fail_test "UFW authorization errors must be visible"
+  cat > "$TEST_ROOT/mock-preflight.sh" <<'EOF'
+#!/usr/bin/env bash
+source "$1/scripts/app-gateway-ops.sh"
+validate_config() {
+  CFG[APP_GATEWAY_LISTEN_IP]=10.130.10.101
+  CFG[APP_GATEWAY_LISTEN_PORT]=443
+}
+try_prepare_docker() { return 1; }
+gateway_port_available() { return 0; }
+tcp_probe() { return 0; }
+ip() {
+  if [[ "$*" == "-o -4 addr show" ]]; then
+    printf '2: lan0 inet 10.130.10.101/24\n'
+  else
+    printf '100.115.206.224 dev wt0\n'
+  fi
+}
+systemctl() { printf 'active\n'; }
+netbird() { return 0; }
+cmd_preflight || :
+EOF
+  preflight_output="$(bash "$TEST_ROOT/mock-preflight.sh" "$SOURCE_ROOT")"
+  grep -Fq 'INFO  Status: active' <<< "$preflight_output" \
+    || fail_test "preflight should display elevated UFW status"
+  ! grep -Fq 'UFW status could not be read' <<< "$preflight_output" \
+    || fail_test "successful elevated UFW status must not warn"
+  preflight_output="$(MOCK_SUDO_DENIED=1 bash "$TEST_ROOT/mock-preflight.sh" "$SOURCE_ROOT")"
+  grep -Fq 'sudo authorization denied' <<< "$preflight_output" \
+    || fail_test "preflight must display UFW authorization failures"
+  grep -Fq 'WARN  UFW status could not be read' <<< "$preflight_output" \
+    || fail_test "preflight must warn when UFW status cannot be read"
+  [[ ! -e "$MOCK_UFW_RULES" ]] || fail_test "preflight must not change firewall rules"
+fi
 
 if gateway allow-ports >/dev/null 2>&1; then
   fail_test "noninteractive firewall changes must require --yes"

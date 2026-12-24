@@ -653,8 +653,19 @@ check_result() {
   printf '%-5s %s\n' "$status" "$detail"
 }
 
+ufw_status() {
+  if ((EUID == 0)); then
+    ufw status verbose
+  elif command_exists sudo; then
+    sudo -A ufw status verbose
+  else
+    printf '%s\n' "sudo is unavailable; UFW status requires root privileges." >&2
+    return 1
+  fi
+}
+
 preflight() {
-  local failures=0 warnings=0 route="" threshold compose_config
+  local failures=0 warnings=0 route="" threshold compose_config ufw_output
   validate_config || return 1
   if ip -o -4 addr show | grep -Fq " ${CFG[APP_GATEWAY_LISTEN_IP]}/"; then
     check_result PASS "Listener address is assigned to this host."
@@ -727,10 +738,13 @@ preflight() {
     ((failures += 1))
   fi
   if command_exists ufw; then
-    ufw status verbose 2>&1 | sed 's/^/INFO  /' || {
-      check_result WARN "UFW status could not be read."
+    if ufw_output="$(ufw_status 2>&1)"; then
+      printf '%s\n' "$ufw_output" | sed 's/^/INFO  /'
+    else
+      [[ -z "$ufw_output" ]] || printf '%s\n' "$ufw_output" | sed 's/^/INFO  /'
+      check_result WARN "UFW status could not be read; check sudo authorization and askpass configuration."
       ((warnings += 1))
-    }
+    fi
   else
     check_result WARN "UFW is unavailable; host firewall state needs manual review."
     ((warnings += 1))
