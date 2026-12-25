@@ -639,7 +639,10 @@ cmd_deploy() {
     die "Dashboard deployment failed; inspect dashboard status and logs before retrying"
   fi
   printf '%s\n' "Dashboard deployment requested. Check status and verify HTTPS and login from authorized clients."
-  run_compose ps --all
+  local container_status
+  container_status="$("${DOCKER_CMD[@]}" ps -a --filter "label=com.docker.compose.project=$PROJECT_NAME" \
+    --format '{{.Names}}: {{.Status}}')" || die "Dashboard deployment was requested, but container status could not be read"
+  printf '%s\n' "${container_status:-No dashboard containers found.}"
   if [[ "$AUDIT_GATEWAY_DEPLOYED" == true ]]; then
     printf '%s\n' "Logging is best effort; the gateway can run even if the collector fails. Generate test connections and check the dashboard logging status."
   fi

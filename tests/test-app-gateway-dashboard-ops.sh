@@ -121,11 +121,19 @@ grep -Fq 'config --quiet' "$MOCK_LOG" || fail "validation runs Compose config"
 
 : > "$MOCK_LOG"
 export DASHBOARD_UID=0 GATEWAY_LISTEN_IP=0.0.0.0 COMPOSE_PROJECT_NAME=wrong COMPOSE_REMOVE_ORPHANS=1
-dashboard redeploy --yes > /dev/null
+dashboard redeploy --yes > "$TEST_ROOT/deploy-brief-output"
 grep -Fq 'env uid=unset listener=unset project=unset orphans=unset' "$MOCK_LOG" || fail "ambient overrides cleared"
 grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "redeploy rebuilds and recreates"
+grep -Fq 'dashboard-web: Up 5 minutes' "$TEST_ROOT/deploy-brief-output" || fail "deployment shows brief container state"
+grep -Fq 'ps -a --filter label=com.docker.compose.project=edge-app-gateway-dashboard --format {{.Names}}: {{.Status}}' "$MOCK_LOG" || fail "deployment brief status must be project filtered"
+if grep -Fq 'ps --all' "$MOCK_LOG"; then fail "deployment must not show wide Compose status"; fi
 if grep -Fq 'docker-compose.app-gateway.yml' "$MOCK_LOG"; then fail "dashboard cannot target gateway project"; fi
 unset DASHBOARD_UID GATEWAY_LISTEN_IP COMPOSE_PROJECT_NAME COMPOSE_REMOVE_ORPHANS
+
+if MOCK_PS_FAIL=1 dashboard redeploy --yes > /dev/null 2> "$TEST_ROOT/deploy-status-error"; then
+  fail "deployment status query failure must be reported"
+fi
+grep -Fq 'deployment was requested, but container status could not be read' "$TEST_ROOT/deploy-status-error" || fail "status failure must distinguish deployment from status query"
 
 : > "$MOCK_LOG"
 dashboard redeploy --yes > /dev/null 2> "$TEST_ROOT/site-warning"

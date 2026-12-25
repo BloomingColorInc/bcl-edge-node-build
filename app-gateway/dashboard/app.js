@@ -8,6 +8,37 @@ let logAnchor = null;
 let logFilters = {page_size: "25"};
 let logRequest = null;
 
+const dashboardTabs = Array.from(byId("dashboard-tabs").querySelectorAll('[role="tab"]'));
+
+function selectTab(tab, focus = false) {
+  for (const item of dashboardTabs) {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    byId(item.getAttribute("aria-controls")).hidden = !selected;
+  }
+  byId("dashboard-title").textContent = tab.dataset.heading;
+  document.querySelector("main").scrollTop = 0;
+  if (focus) tab.focus({preventScroll: true});
+  if (current && tab.id === "overview-tab") {
+    requestAnimationFrame(() => { if (current) drawCharts(current); });
+  }
+}
+
+dashboardTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", event => {
+    let destination;
+    if (event.key === "ArrowRight") destination = (index + 1) % dashboardTabs.length;
+    else if (event.key === "ArrowLeft") destination = (index + dashboardTabs.length - 1) % dashboardTabs.length;
+    else if (event.key === "Home") destination = 0;
+    else if (event.key === "End") destination = dashboardTabs.length - 1;
+    else return;
+    event.preventDefault();
+    selectTab(dashboardTabs[destination], true);
+  });
+});
+
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
   byId("brand-logo").src = theme === "light" ? "/logo-light.svg" : "/logo.svg";
@@ -91,6 +122,7 @@ function draw(id, history, series, format = rate) {
 }
 
 function drawCharts(data) {
+  if (byId("overview-panel").hidden) return;
   const colors = getComputedStyle(document.documentElement);
   const rx = colors.getPropertyValue("--chart-rx").trim();
   const tx = colors.getPropertyValue("--chart-tx").trim();

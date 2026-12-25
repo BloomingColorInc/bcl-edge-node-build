@@ -698,6 +698,9 @@ NetBird graphs show all traffic on `NETBIRD_INTERFACE` (default `wt0`), not just
 CPU and throttling indicators require cgroup v2; 100% CPU means one core. These observations help investigate
 bottlenecks but cannot alone attribute them to Caddy, NetBird, clients, or AWS.
 The header and footer remain visible while the dashboard content scrolls.
+The **Overview**, **App Health**, **Connections**, and **Deployment** tabs reduce scrolling; Overview is selected
+by default. Background updates continue across tabs, and connection filters/pages are preserved while switching.
+Use Left/Right arrows, Home, and End to navigate the tabs; the tab bar wraps on small screens.
 The header identifies Lombard or Louisville from the configured gateway site code. Redeploy the dashboard after
 changing the site code; if it is unavailable or invalid, the dashboard displays **Site unavailable**.
 

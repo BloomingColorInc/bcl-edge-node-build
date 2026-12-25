@@ -72,6 +72,12 @@ h2 { font-size: 1rem; margin: 0 0 .65rem; }
 p { color: var(--muted); line-height: 1.5; margin: .3rem 0; }
 .updated, .chart-caption { font-size: .85rem; color: var(--muted); }
 .notice { background: var(--error-background); color: var(--error); padding: 1rem; margin-bottom: 1rem; border-left: 4px solid var(--error); }
+.dashboard-tabs { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: .5rem; padding: .6rem 0; margin-bottom: 1rem; background: var(--background); border-bottom: 1px solid var(--border); }
+.dashboard-tabs button { padding: .65rem 1rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.dashboard-tabs button[aria-selected="true"] { background: var(--pink); border-color: var(--pink); color: var(--background); font-weight: bold; }
+.dashboard-tabs button:focus-visible, .tab-panel:focus-visible { outline: 3px solid var(--pink); outline-offset: 3px; }
+.tab-panel[hidden] { display: none; }
+.tab-panel.app-health, .tab-panel.connection-log, .tab-panel.deployment { margin-top: 0; }
 .cards, .charts { display: grid; gap: 1rem; }
 .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 1rem; }

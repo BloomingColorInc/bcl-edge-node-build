@@ -779,6 +779,13 @@ python3 -m unittest discover -s tests -p test_gateway_dashboard_integration.py -
 ```
 
 The CLI's mocked Docker and menu regression test is `bash tests/test-app-gateway-dashboard-ops.sh`.
+The GUI opens on **Overview** (metrics/graphs), with separate **App Health**, **Connections**, and **Deployment**
+tabs. The header, site badge, theme control, and global metric errors are shared across tabs. Background polling
+continues while panels are hidden; switching does not clear connection filters or pagination. Left/Right arrows
+wrap between tabs, Home/End select the first/last tab, and Tab enters the active panel. Charts redraw when returning
+to Overview; the sticky tab bar wraps on small screens.
+Deployment workflows, including **10) Update gateway + dashboard**, finish with a brief dashboard container
+`name: status` listing filtered to the dashboard Compose project. Use **1) Status** for the detailed Compose listing.
 
 #### Per-app health checks and deployment information
 

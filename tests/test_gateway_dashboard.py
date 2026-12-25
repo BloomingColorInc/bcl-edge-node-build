@@ -37,6 +37,31 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_dashboard_tabs_have_accessible_panel_relationships(self):
+        class Tabs(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tabs = []
+                self.panels = {}
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if attrs.get("role") == "tab":
+                    self.tabs.append(attrs)
+                elif attrs.get("role") == "tabpanel":
+                    self.panels[attrs["id"]] = attrs
+
+        markup = Tabs()
+        markup.feed((PATH.parent / "index.html").read_text())
+        self.assertEqual(len(markup.tabs), 4)
+        for index, tab in enumerate(markup.tabs):
+            panel = markup.panels[tab["aria-controls"]]
+            self.assertEqual(panel["aria-labelledby"], tab["id"])
+            self.assertEqual(tab["aria-selected"], "true" if index == 0 else "false")
+            self.assertEqual(tab["tabindex"], "0" if index == 0 else "-1")
+            self.assertEqual("hidden" in panel, index != 0)
+            self.assertEqual(panel["tabindex"], "0")
+
     def test_health_checks_policy_validation_and_disabled(self):
         hostname = "app.test.invalid"
         checks = dashboard.HealthChecks("127.0.0.1", 443, [hostname])
