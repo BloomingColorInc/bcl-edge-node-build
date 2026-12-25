@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1285" viewBox="0 0 1600 1285" role="img" aria-labelledby="title description">
-  <title id="title">BloomingEdge clientless access</title>
+  <title id="title">Clientless access to internal cloud apps</title>
   <desc id="description">A conceptual diagram of clientless access to AWS internal applications for devices such as TVs and tablets that cannot install a NetBird client. A compatible site browser asks the site firewall DNS for an application hostname and receives the local edge gateway address. The browser connects to the edge Caddy Layer 4 gateway, which checks the requested TLS SNI and forwards the unchanged TLS stream through the edge node's NetBird connection to the Internal-apps ingress in AWS. The ingress terminates TLS and routes by hostname to an application container. Access depends on compatible devices and browsers, approved DNS, network policies, routes, firewall rules, and application authorization.</desc>
   <metadata>Astronaut artwork from Blooming Color digital branding kit v1.3: graphics/paired-scenes/pink-astronaut.jpeg.</metadata>
   <defs>
@@ -48,7 +48,7 @@
   <rect width="1600" height="280" fill="url(#header-shade)"/>
   <text x="770" y="48" class="eyebrow">BLOOMING COLOR  /  CONNECTED INFRASTRUCTURE</text>
   <text x="768" y="108" class="headline">Clientless access</text>
-  <text x="768" y="165" class="headline">to internal apps</text>
+  <text x="768" y="165" class="headline">to internal cloud apps</text>
   <text x="770" y="204" class="tagline">A familiar browser experience. A private path to AWS.</text>
   <g aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
     <g transform="translate(1410 161) rotate(32)">
