@@ -26,11 +26,6 @@
       <div class="updated" id="updated" role="status">Waiting for samples</div>
     </section>
     <div id="error" class="notice" role="alert" hidden></div>
-    <section class="card deployment" aria-labelledby="deployment-title">
-      <h2 id="deployment-title">Deployment information</h2>
-      <p id="deployment-status" role="status">Waiting for deployment information</p>
-      <dl id="deployment-info"></dl>
-    </section>
     <section class="cards" aria-label="Current metrics">
       <article class="card"><h2>Listener</h2><p class="value" id="health">Unknown</p><p id="endpoint">Waiting for data</p></article>
       <article class="card"><h2>Established connections</h2><p class="value" id="connections">—</p><p>IPv4 sockets on the configured listener</p></article>
@@ -69,6 +64,11 @@
       <p id="log-status" role="status">Checking connection logging…</p>
       <div class="log-table"><table><thead><tr><th>Time</th><th>Outcome</th><th>Client endpoint</th><th>Hostname (SNI)</th></tr></thead><tbody id="log-events"></tbody></table></div>
       <nav id="log-pagination" class="log-controls log-pagination" aria-label="Connection event pages"></nav>
+    </section>
+    <section class="card deployment" aria-labelledby="deployment-title">
+      <h2 id="deployment-title">Deployment information</h2>
+      <p id="deployment-status" role="status">Waiting for deployment information</p>
+      <dl id="deployment-info"></dl>
     </section>
     <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Gateway counters require connection logging, include active approved TLS streams (including handshake bytes), and exclude rejected streams and tunnel overhead. Each direction is counted once at the client-facing socket. Interface and NetBird traffic include other workloads and may include both proxy legs; their rates are not expected to equal gateway rates. Charts share time alignment but scale independently unless overlaid. CPU metrics describe the whole gateway container and require cgroup v2. Throughput and CPU observations can help investigate bottlenecks, but do not prove whether Caddy, NetBird, clients, or AWS are responsible. TLS passthrough does not expose per-app requests. Metric history is kept in memory and resets when the dashboard restarts; gateway counters reset when Caddy restarts, and connection events are retained separately when enabled.</p></section>
   </main>

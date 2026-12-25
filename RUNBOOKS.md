@@ -830,7 +830,7 @@ alongside the existing listener/site settings. Refresh these values when recreat
 Deployment information labels desired settings separately from fresh gateway-reported facts. Rebuild/redeploy
 the gateway and collector, then the dashboard to obtain Caddy version, build revision, pinned Layer 4 revision,
 uptime, and startup hostnames/upstream/resource limits from audit heartbeats. Use the existing gateway build/apply
-menu actions, or dashboard **10) Enable gateway connection logging** to rebuild/redeploy all three; schedule its
+menu actions, or dashboard **10) Update gateway + dashboard** to rebuild/redeploy all three; schedule its
 gateway interruption. Missing/stale producer information is unavailable, never inferred from desired settings.
 Startup values describe the container configuration, not independent proof of current routing or end-to-end health.
 Differences from dashboard desired settings are flagged.
@@ -861,7 +861,8 @@ With an enabled gateway and configured dashboard, run as the dashboard's dedicat
 bash scripts/edge-node-ops.sh app-gateway-dashboard menu
 ```
 
-Choose **10) Enable gateway connection logging**. The action checks the dashboard identity, asks for confirmation,
+Choose **10) Update gateway + dashboard**. This action also applies repository updates when logging is already enabled.
+It checks the dashboard identity, asks for confirmation,
 preflights the gateway, saves a gateway configuration backup if settings change, builds the gateway and collector,
 validates the gateway, and redeploys the gateway and dashboard. It does not change firewall, DNS, or NetBird settings.
 Gateway connections are interrupted and dashboard history is reset. A failure stops subsequent steps but does not

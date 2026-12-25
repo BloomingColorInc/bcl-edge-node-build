@@ -41,7 +41,7 @@ Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
   restart                Restart existing dashboard containers
   logs [--follow]        View dashboard logs
   remove                 Remove dashboard containers, preserving files and images
-  enable-logging         Guided gateway connection logging setup
+  enable-logging         Update gateway, collector, and dashboard with logging
   enable-local-ca        Switch an existing dashboard to a persistent local CA
   show-local-ca          Show the public CA certificate and fingerprint
   trust-local-ca [FILE]   Trust a dashboard CA on this Ubuntu workstation
@@ -654,8 +654,9 @@ cmd_enable_logging() {
   prepare_audit_request "$uid" "$gid"
   printf '%s\n' "Logging records client addresses, SNI hostnames, and route decisions; events are best effort."
   printf '%s\n' "Building can consume significant CPU, memory, bandwidth, and disk."
-  printf '%s\n' "This deploys the gateway, collector, and dashboard. Gateway connections will be interrupted."
-  confirm_action "Enable connection logging and recreate the gateway and dashboard?"
+  printf '%s\n' "This rebuilds and redeploys the gateway, collector, and dashboard, even when logging is already enabled."
+  printf '%s\n' "Connection logging will be enabled. Gateway connections will be interrupted."
+  confirm_action "Update the gateway, collector, and dashboard with connection logging?"
   deploy_audit_gateway "$uid" "$gid"
   cmd_deploy --yes
 }
@@ -841,7 +842,7 @@ menu() {
       "$(ui_menu_item 7 "View logs")" \
       "$(ui_menu_item 8 "Follow logs")" \
       "$(ui_menu_item 9 "Remove dashboard containers")" \
-      "$(ui_menu_item 10 "Enable gateway connection logging")" \
+      "$(ui_menu_item 10 "Update gateway + dashboard")" \
       "$(ui_menu_item 11 "Enable local dashboard CA")" \
       "$(ui_menu_item 12 "Show dashboard CA certificate")" \
       "$(ui_menu_item 13 "Trust a dashboard CA on this workstation")"
@@ -859,7 +860,7 @@ menu() {
       7) command=(logs); action_label="View Logs" ;;
       8) command=(logs --follow); action_label="Follow Logs" ;;
       9) command=(remove); action_label="Remove Containers" ;;
-      10) command=(enable-logging); action_label="Enable Gateway Connection Logging" ;;
+      10) command=(enable-logging); action_label="Update Gateway + Dashboard" ;;
       11) command=(enable-local-ca); action_label="Enable Local Dashboard CA" ;;
       12) command=(show-local-ca); action_label="Show Dashboard CA Certificate" ;;
       13) command=(trust-local-ca); action_label="Trust Dashboard CA on This Workstation" ;;

@@ -707,7 +707,8 @@ dashboard hostname, unprivileged HTTPS port, bind addresses, credentials, and ce
 before saving and recreating containers. DNS, client certificate trust, NetBird policy, and any firewall rules must
 be arranged separately. See the [dashboard runbook](RUNBOOKS.md#optional-gateway-monitoring-dashboard) for
 prerequisites, client trust, security considerations, and isolated lifecycle commands. The wizard can optionally
-enable connection logging; dashboard menu item 10 provides the same guided setup for an existing dashboard.
+enable connection logging; dashboard menu item **10 — Update gateway + dashboard** rebuilds and redeploys the
+gateway, collector, and dashboard, including when logging is already enabled.
 Either path requires confirmation and builds and redeploys the gateway, briefly interrupting connections. Without
 that selection, dashboard deployment remains separate.
 
