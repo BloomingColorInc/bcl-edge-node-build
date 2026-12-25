@@ -8,7 +8,7 @@
 
 Operational quick procedures are also maintained in [RUNBOOKS.md](RUNBOOKS.md).
 
-## Zero-Trust VPN Routing + Remote Access + System Monitoring Platform
+## Zero-Trust VPN Routing + Remote Access + Cloud App Gateway + System Monitoring Platform
 
 ![BloomingEdge Network](img/BloomingEdge_Network.png)
 
@@ -52,6 +52,10 @@ determine what can communicate.
 
 [Open or download the network overview SVG](img/bloomingedge-network-infographic.svg). This conceptual overview
 includes future sites and optional capabilities; it is not a live deployment inventory.
+
+<img src="img/lombard-edge-node.jpg" alt="Lombard Edge Node" width="360">
+
+*Lombard Edge Node*
 
 ## Edge node architecture
 
