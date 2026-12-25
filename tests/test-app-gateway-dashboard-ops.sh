@@ -12,6 +12,7 @@ touch "$TEST_ROOT/scripts/bootstrap-edge-node.sh"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-ca.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-audit.yml" "$TEST_ROOT/"
+cp "$SOURCE_ROOT/docker-compose.gateway-dashboard-health-ca.yml" "$TEST_ROOT/"
 cp "$SOURCE_ROOT/app-gateway/dashboard.env.example" "$TEST_ROOT/app-gateway/dashboard.env"
 printf 'test configuration\n' > "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile"
 touch "$TEST_ROOT/app-gateway/dashboard-private/tls/"{cert.pem,key.pem}
@@ -302,13 +303,23 @@ EOF
     cmp -s "$TEST_ROOT/original-caddy" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "redeploy changed existing Caddyfile"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "redeploy rotated certificate"
     sed -i 's/^NETBIRD_INTERFACE=.*/NETBIRD_INTERFACE=custom0/' "$TEST_ROOT/app-gateway/dashboard.env"
+    printf 'DASHBOARD_HEALTH_CHECKS_ENABLED=false\nDASHBOARD_HEALTH_CHECKS_JSON='\''{"app.test.invalid":{"path":"/health","statuses":[200]}}'\''\n' >> "$TEST_ROOT/app-gateway/dashboard.env"
     printf 'y\ny\n\n\n\n\n19444\n\n\n\nn\nn\nn\ny\n' \
       | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/edit-output" 2>&1 \
       || { tail -n 25 "$TEST_ROOT/edit-output"; fail "wizard edit"; }
     grep -Fq 'https://dashboard.test:19444 {' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "edited dashboard port"
     grep -Fxq 'NETBIRD_INTERFACE=custom0' "$TEST_ROOT/app-gateway/dashboard.env" || fail "wizard edit lost tunnel interface"
+    grep -Fxq 'DASHBOARD_HEALTH_CHECKS_ENABLED=false' "$TEST_ROOT/app-gateway/dashboard.env" || fail "wizard edit lost probe opt-in setting"
+    grep -Fq '"path":"/health"' "$TEST_ROOT/app-gateway/dashboard.env" || fail "wizard edit lost per-app overrides"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "edit unexpectedly rotated certificate"
     grep -q 'Previous configuration backup' "$TEST_ROOT/edit-output" || fail "edit reports protected backup"
+    printf 'APP_GATEWAY_ENABLED_HOSTNAMES=app.test.invalid\n' >> "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_LOG"
+    printf 'y\n' | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' enable-health-checks" /dev/null > "$TEST_ROOT/health-output" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/health-output"; fail "health-check opt-in"; }
+    grep -Fxq 'DASHBOARD_HEALTH_CHECKS_ENABLED=true' "$TEST_ROOT/app-gateway/dashboard.env" || fail "probe flag not enabled"
+    grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "probe opt-in must recreate dashboard"
+    if grep -Fq 'docker-compose.app-gateway.yml' "$MOCK_LOG"; then fail "probe opt-in must not deploy gateway"; fi
 
     export MOCK_GATEWAY_LOG="$TEST_ROOT/gateway.log"
     cat > "$TEST_ROOT/scripts/app-gateway-ops.sh" <<'EOF'

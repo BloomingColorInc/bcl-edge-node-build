@@ -110,6 +110,73 @@ function drawCharts(data) {
 
 byId("gateway-overlay").addEventListener("change", () => { if (current) drawCharts(current); });
 
+function renderDeployment(data, sample, stale) {
+  const info = byId("deployment-info");
+  info.replaceChildren();
+  const field = (label, value) => {
+    const name = document.createElement("dt");
+    const content = document.createElement("dd");
+    name.textContent = label;
+    content.textContent = value || "Unavailable";
+    info.append(name, content);
+  };
+  const desired = data.desired_deployment || {};
+  field("Dashboard listener target", data.listener);
+  field("Desired enabled apps", desired.hostnames?.join(", "));
+  field("Desired upstream", desired.upstream);
+  field("Desired CPU / memory / PIDs", [desired.cpu_limit, desired.memory_limit, desired.pids_limit].map(value => value || "Unavailable").join(" / "));
+  const running = stale ? null : sample.gateway_deployment;
+  byId("deployment-status").textContent = running
+    ? "Gateway-reported build and startup configuration (fresh audit snapshot). Desired settings are captured at dashboard deployment."
+    : "Running gateway information unavailable; enable connection logging and rebuild/redeploy the gateway. Desired settings are not proof of the running configuration.";
+  if (running) {
+    field("Running Caddy version", running.caddy_version);
+    field("Gateway build revision", running.build_revision);
+    field("Pinned Layer 4 revision", running.l4_revision);
+    field("Gateway uptime", Number.isFinite(sample.gateway_uptime_seconds) ? `${Math.floor(sample.gateway_uptime_seconds / 60)} minutes` : null);
+    field("Gateway startup listener", running.listener);
+    field("Gateway startup enabled apps", running.hostnames);
+    field("Gateway startup upstream", running.upstream);
+    field("Gateway startup CPU / memory / PIDs", [running.cpu_limit, running.memory_limit, running.pids_limit].map(value => value || "Unavailable").join(" / "));
+    if (running.listener && running.listener !== data.listener) {
+      byId("deployment-status").textContent += " Warning: reported listener differs from the dashboard target.";
+    }
+    if (desired.hostnames && running.hostnames && [...desired.hostnames].sort().join(",") !== running.hostnames.split(",").sort().join(",")) {
+      byId("deployment-status").textContent += " Warning: desired and gateway startup enabled hostnames differ.";
+    }
+    if (["upstream", "cpu_limit", "memory_limit", "pids_limit"].some(key => desired[key] && running[key] && desired[key] !== running[key])) {
+      byId("deployment-status").textContent += " Warning: desired upstream or resource settings differ from gateway startup values.";
+    }
+  }
+}
+
+function renderHealth(checks, stale) {
+  const body = byId("app-health-results");
+  body.replaceChildren();
+  checks = checks || {enabled: false, results: []};
+  byId("app-health-status").textContent = checks.enabled
+    ? `GET probes every ${checks.interval_seconds}s · ${checks.timeout_seconds}s deadline · probes contribute to gateway traffic and logs`
+    : "Disabled. Enable per-app health checks using dashboard menu item 14.";
+  const results = new Map((checks.results || []).map(item => [item.hostname, item]));
+  for (const hostname of checks.hostnames || []) {
+    const item = results.get(hostname);
+    const outdated = stale || !item || Date.now() / 1000 - item.checked > checks.interval_seconds + 30;
+    const row = document.createElement("tr");
+    const status = !checks.enabled ? "Disabled" : outdated ? "Unknown / stale" : item.reachable ? "Reachable" : "Failed";
+    const values = [hostname + (item ? ` ${item.path}` : ""), status, outdated ? "—" : item.http_status ?? "—",
+      outdated ? "—" : `${item.latency_ms} ms`, item ? new Date(item.checked * 1000).toLocaleString() : "Not checked",
+      outdated || !item.certificate_expires ? "—" : new Date(item.certificate_expires * 1000).toLocaleDateString(),
+      outdated ? "Waiting for a fresh check" : item.error || "Expected HTTP response; certificate verified"];
+    values.forEach((value, index) => {
+      const cell = document.createElement("td");
+      cell.textContent = String(value);
+      if (index === 1) cell.className = !checks.enabled || outdated ? "unknown" : item.reachable ? "good" : "bad";
+      row.appendChild(cell);
+    });
+    body.appendChild(row);
+  }
+}
+
 function render(data) {
   current = data;
   const sample = data.history.at(-1);
@@ -119,6 +186,8 @@ function render(data) {
   byId("site-label").textContent = typeof siteCode === "string" && /^[A-Z][A-Z0-9_-]{1,15}$/.test(siteCode)
     ? `${siteNames[siteCode] || "Site"} · ${siteCode}` : "Site unavailable";
   const stale = Date.now() / 1000 - sample.time > data.interval_seconds * 3;
+  renderDeployment(data, sample, stale);
+  renderHealth(data.health_checks, stale);
   const health = byId("health");
   health.textContent = stale || sample.listening === null ? "Unknown" : sample.listening ? "Listening" : "Not listening";
   health.className = `value ${stale || sample.listening === null ? "unknown" : sample.listening ? "good" : "bad"}`;
@@ -170,6 +239,10 @@ async function refresh() {
       "gateway-cpu", "gateway-throttled"]) byId(id).textContent = "—";
     for (const id of ["gateway-upload-total", "gateway-download-total", "throttled-periods",
       "gateway-status", "netbird-status"]) byId(id).textContent = "Metrics unavailable";
+    byId("deployment-info").replaceChildren();
+    byId("deployment-status").textContent = "Deployment information unavailable";
+    byId("app-health-results").replaceChildren();
+    byId("app-health-status").textContent = "Health-check results unavailable";
   }
 }
 

@@ -449,6 +449,21 @@ assert after["upload_bytes"] - before["upload_bytes"] == upload, (before, after,
 assert after["download_bytes"] - before["download_bytes"] == download, (before, after, download)
 print(f"PASS: exact encrypted gateway counters ({upload} upload, {download} download), rejected traffic excluded.")
 PY
+python3 - "$SOURCE_ROOT/app-gateway/dashboard/server.py" "$WORK_DIR/test.crt" "$LISTEN_PORT" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("dashboard_health", sys.argv[1])
+dashboard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dashboard)
+checks = dashboard.HealthChecks("127.0.0.1", int(sys.argv[3]), ["allowed.test.invalid"],
+                               enabled=True, cafile=sys.argv[2])
+checks.check()
+result = checks.snapshot()["results"][0]
+assert result["reachable"] and result["http_status"] == 200, result
+assert result["certificate_expires"] is not None, result
+print("PASS: per-app health probe reached the TLS upstream through the gateway with verified SNI.")
+PY
 stop_collector
 curl --silent --show-error --fail --cacert "$WORK_DIR/test.crt" \
   --connect-timeout 1 --max-time 3 --resolve "$probe_resolve" "$probe_url" \

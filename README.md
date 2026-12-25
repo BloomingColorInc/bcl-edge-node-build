@@ -679,6 +679,15 @@ Validate the new integration on an approved isolated host before production use.
 Samples are taken every five seconds and kept in memory for up to 30 minutes. Connection counts match the configured
 local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
 identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP requests.
+Opt-in per-app reachability checks send a verified HTTPS `GET /` through the configured gateway listener every
+60 seconds, using each enabled hostname for SNI/Host. They do not follow redirects, send credentials, or test
+authenticated functionality. The default expected responses are 2xx/3xx/401/403; per-app paths and statuses can
+be overridden. Enable them with dashboard menu **14 — Enable per-app health checks**. System CAs are used by
+default; an optional application CA bundle is mounted read-only. Probes contribute to gateway traffic and logs.
+Deployment information distinguishes desired settings captured during dashboard deployment from fresh
+gateway-reported Caddy version, build/Layer 4 revisions, uptime, and startup hostnames/upstream/resource limits.
+Running information requires an updated audit-enabled gateway; it is explicitly unavailable otherwise.
+See the [health-check and deployment runbook](RUNBOOKS.md#per-app-health-checks-and-deployment-information).
 The existing interface RX/TX graphs remain available alongside gateway-only upload/download and NetBird
 tunnel-interface graphs. Enable connection logging and rebuild/redeploy the gateway, collector, and dashboard
 to obtain gateway counters; disabled, stale, and missing sources are explicitly labeled, not shown as zero.

@@ -31,6 +31,13 @@ class CollectorTests(unittest.TestCase):
                 collector.validate_event(json.dumps({**event, "metrics": {**metrics, key: value}}).encode())
         with self.assertRaises(ValueError):
             collector.validate_event(json.dumps({**event, "type": "accepted"}).encode())
+        deployment = {key: "" for key in ("caddy_version", "l4_revision", "build_revision", "hostnames",
+            "listener", "upstream", "cpu_limit", "memory_limit", "pids_limit")}
+        collector.validate_deployment(deployment)
+        with self.assertRaises(ValueError):
+            collector.validate_deployment({**deployment, "listener": "bad\nvalue"})
+        with self.assertRaises(ValueError):
+            collector.validate_deployment({**deployment, "cpu_limit": 1})
 
     def test_index_backfill_batches_partial_record_and_expiry(self):
         with tempfile.TemporaryDirectory() as temp:

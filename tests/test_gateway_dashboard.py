@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import socket
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -8,6 +10,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from contextlib import closing
 from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -34,6 +37,108 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_health_checks_policy_validation_and_disabled(self):
+        hostname = "app.test.invalid"
+        checks = dashboard.HealthChecks("127.0.0.1", 443, [hostname])
+        with mock.patch.object(dashboard.socket, "create_connection") as connect:
+            checks.check()
+            connect.assert_not_called()
+        for overrides in (
+            '{"other.test.invalid": {}}', '{"app.test.invalid":{"path":"//other"}}',
+            '{"app.test.invalid":{"path":"/\\r\\nHost: other"}}',
+            '{"app.test.invalid":{"path":"/?token=secret"}}',
+            '{"app.test.invalid":{"statuses":[true]}}',
+            '{"app.test.invalid":{"statuses":[]}}',
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                dashboard.HealthChecks("127.0.0.1", 443, [hostname], overrides=overrides)
+        for names in ("*.test.invalid", "app.test.invalid,app.test.invalid", "app.test.invalid,"):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                dashboard.enabled_hostnames(names)
+
+    def test_health_checks_verified_tls_statuses_sni_host_and_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cert, key = root / "cert.pem", root / "key.pem"
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-subj", "/CN=app.test.invalid", "-addext", "subjectAltName=DNS:app.test.invalid",
+                "-keyout", str(key), "-out", str(cert),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            requests, names = [], []
+            status, delay = 200, 0
+
+            class ProbeHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    requests.append((self.path, self.headers["Host"]))
+                    time.sleep(delay)
+                    self.send_response(status)
+                    self.send_header("Location", "https://redirect.test.invalid/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+                def log_message(self, *_):
+                    pass
+
+            with ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler) as server:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(cert, key)
+                context.set_servername_callback(lambda sock, name, ctx: names.append(name))
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    port = server.server_port
+                    checks = dashboard.HealthChecks("127.0.0.1", port, ["app.test.invalid"], enabled=True, cafile=cert)
+                    for status in (200, 302, 401, 403, 503):
+                        before = len(requests)
+                        checks.check()
+                        result = checks.snapshot()["results"][0]
+                        self.assertEqual(result["reachable"], status != 503)
+                        self.assertEqual(result["http_status"], status)
+                        self.assertIsNotNone(result["certificate_expires"])
+                        self.assertEqual(requests[-1], ("/", f"app.test.invalid:{port}"))
+                        self.assertEqual(names[-1], "app.test.invalid")
+                        self.assertEqual(len(requests), before + 1, "Redirect must not be followed")
+                    override = dashboard.HealthChecks("127.0.0.1", port, ["app.test.invalid"], enabled=True, cafile=cert,
+                        overrides='{"app.test.invalid":{"path":"/ready","statuses":[503]}}')
+                    override.check()
+                    self.assertTrue(override.snapshot()["results"][0]["reachable"])
+                    self.assertEqual(requests[-1][0], "/ready")
+                    untrusted = dashboard.HealthChecks("127.0.0.1", port, ["app.test.invalid"], enabled=True)
+                    untrusted.check()
+                    self.assertFalse(untrusted.snapshot()["results"][0]["reachable"])
+                    self.assertIn("CERTIFICATE_VERIFY_FAILED", untrusted.snapshot()["results"][0]["error"])
+                    mismatch = dashboard.HealthChecks("127.0.0.1", port, ["wrong.test.invalid"], enabled=True, cafile=cert)
+                    mismatch.check()
+                    self.assertIn("CERTIFICATE_VERIFY_FAILED", mismatch.snapshot()["results"][0]["error"])
+                    delay = 0.3
+                    with mock.patch.object(dashboard, "HEALTH_TIMEOUT", 0.1):
+                        checks.check()
+                    self.assertFalse(checks.snapshot()["results"][0]["reachable"])
+                    self.assertIsNotNone(checks.snapshot()["results"][0]["error"])
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=3)
+
+    def test_deployment_freshness_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            now = time.time()
+            deployment = {key: "" for key in ("caddy_version", "l4_revision", "build_revision", "hostnames",
+                "listener", "upstream", "cpu_limit", "memory_limit", "pids_limit")}
+            deployment.update(caddy_version="v2.11.9", hostnames="app.test.invalid", build_revision="abc-dirty")
+            item = {"instance": "one", "time": now, "received": now, "uptime_seconds": 5, "upload_bytes": 0,
+                    "download_bytes": 0, "active_connections": 0, "cpu": None, "deployment": deployment}
+            status = {"updated": now, "producer_instance": "one", "gateway_metrics": item}
+            (path / "status.json").write_text(json.dumps(status))
+            self.assertEqual(dashboard.gateway_metrics(path, now)["deployment"], deployment)
+            with self.assertRaisesRegex(ValueError, "stale"):
+                dashboard.gateway_metrics(path, now + 21)
+            (path / "status.json").write_text(json.dumps({**status, "gateway_metrics": {**item, "deployment": {"caddy_version": 1}}}))
+            with self.assertRaisesRegex(ValueError, "deployment"):
+                dashboard.gateway_metrics(path, now)
+
     def test_indexed_pages_filters_anchor_and_retention(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

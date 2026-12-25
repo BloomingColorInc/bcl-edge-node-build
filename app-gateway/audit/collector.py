@@ -284,6 +284,19 @@ def validate_metrics(item):
                 raise ValueError(f"Invalid gateway CPU counter: {field}")
     if "cpu_error" in item and (not isinstance(item["cpu_error"], str) or len(item["cpu_error"]) > 1024):
         raise ValueError("Invalid gateway CPU error")
+    if "deployment" in item:
+        validate_deployment(item["deployment"])
+
+
+def validate_deployment(item):
+    fields = {"caddy_version", "l4_revision", "build_revision", "hostnames", "listener",
+              "upstream", "cpu_limit", "memory_limit", "pids_limit"}
+    if not isinstance(item, dict) or set(item) != fields:
+        raise ValueError("Invalid gateway deployment metadata")
+    for key, value in item.items():
+        limit = 8192 if key == "hostnames" else 255
+        if not isinstance(value, str) or len(value) > limit or any(ord(char) < 32 for char in value):
+            raise ValueError(f"Invalid gateway deployment field: {key}")
 
 
 def prepare_socket(path):

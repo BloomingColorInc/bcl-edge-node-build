@@ -780,6 +780,65 @@ python3 -m unittest discover -s tests -p test_gateway_dashboard_integration.py -
 
 The CLI's mocked Docker and menu regression test is `bash tests/test-app-gateway-dashboard-ops.sh`.
 
+#### Per-app health checks and deployment information
+
+Health checks are **off by default**. As the configured non-root dashboard owner, open the dashboard menu and
+select **14) Enable per-app health checks**, then confirm. This preserves credentials and existing probe overrides,
+saves a configuration backup, and rebuilds/recreates only the dashboard containers. It does not restart the
+gateway. The normal redeployment wizard also preserves these probe settings.
+
+The dashboard probes the enabled hostnames from the gateway's desired configuration captured at dashboard
+deployment. It connects directly to `GATEWAY_LISTEN_IP:GATEWAY_LISTEN_PORT`, uses each application hostname for
+TLS SNI and HTTP Host, and validates the certificate against system CAs. This tests the local gateway → NetBird →
+AWS ingress → app path, **not site DNS resolution or reachability from a user's device**. A verified `GET /` runs
+approximately every 60 seconds per app; there are at most four concurrent probes, a three-second total network
+deadline, and a 16 KiB response-header limit. Redirects are not followed; response bodies are not processed or retained. Probes send no
+credentials/cookies and contribute to gateway counters and connection logs.
+
+2xx, 3xx, 401, and 403 are expected by default. “Reachable” means an expected HTTP response with a verified
+certificate, not authenticated app functionality; a redirect's destination is not checked. The table shows HTTP
+status, latency, last check, certificate expiry, and explicit TLS/network/status failures or stale results.
+For more meaningful checks, configure safe app-specific paths and expected statuses in `app-gateway/dashboard.env`:
+
+```dotenv
+DASHBOARD_HEALTH_CHECKS_ENABLED=true
+DASHBOARD_HEALTH_CHECKS_JSON='{"robin.internal-apps.aws.internal.bloomingcolor.com":{"path":"/health","statuses":[200]}}'
+```
+
+The path above is illustrative: use a real, safe endpoint supported by the app. Overrides may only reference enabled
+hostnames. Paths must start with `/` and contain no query, fragment, whitespace, or backslash; never embed secrets.
+Invalid configuration is a startup error, not a fallback to defaults. To disable probes, set
+`DASHBOARD_HEALTH_CHECKS_ENABLED=false` and redeploy the dashboard.
+
+For a private application CA, set an absolute, readable regular PEM file path (not a symlink):
+
+```dotenv
+DASHBOARD_HEALTH_CA_BUNDLE=/home/netadmin/app-ca.pem
+```
+
+The CLI includes `docker-compose.gateway-dashboard-health-ca.yml`, mounting that file read-only at
+`/etc/dashboard/app-ca.pem`. The bundle must be readable by the metrics container UID; it replaces the system
+trust set for these probes, so include all required application roots. The dashboard's own HTTPS CA is separate.
+With direct Docker Compose, include this override file explicitly when using a custom application CA.
+
+CLI dashboard deployment copies only non-sensitive gateway desired settings into the container environment;
+the gateway environment file and Docker socket are not mounted. With direct Docker Compose, set
+`DASHBOARD_GATEWAY_HOSTNAMES` (comma-separated enabled names), `DASHBOARD_GATEWAY_UPSTREAM`,
+`DASHBOARD_GATEWAY_CPU_LIMIT`, `DASHBOARD_GATEWAY_MEMORY_LIMIT`, and `DASHBOARD_GATEWAY_PIDS_LIMIT` explicitly
+alongside the existing listener/site settings. Refresh these values when recreating the dashboard.
+
+Deployment information labels desired settings separately from fresh gateway-reported facts. Rebuild/redeploy
+the gateway and collector, then the dashboard to obtain Caddy version, build revision, pinned Layer 4 revision,
+uptime, and startup hostnames/upstream/resource limits from audit heartbeats. Use the existing gateway build/apply
+menu actions, or dashboard **10) Enable gateway connection logging** to rebuild/redeploy all three; schedule its
+gateway interruption. Missing/stale producer information is unavailable, never inferred from desired settings.
+Startup values describe the container configuration, not independent proof of current routing or end-to-end health.
+Differences from dashboard desired settings are flagged.
+
+The gateway CLI records the Git commit in the built image, with `-dirty` when the checkout has changes. Builds
+outside a Git checkout report `unknown`. For a manual Docker build, pass `--build-arg GATEWAY_BUILD_REVISION=<revision>`
+to `Dockerfile.caddy` explicitly; rebuilding is required to change image metadata.
+
 ### Optional connection logging
 
 Connection logging is **off by default**, including for existing configurations. Before production use, build and

@@ -28,6 +28,12 @@ services:
     environment:
       XDG_CONFIG_HOME: /tmp/caddy-config
       XDG_DATA_HOME: /tmp/caddy-data
+      GATEWAY_ENABLED_HOSTNAMES: "${APP_GATEWAY_ENABLED_HOSTNAMES}"
+      GATEWAY_LISTENER: "${APP_GATEWAY_LISTEN_IP}:${APP_GATEWAY_LISTEN_PORT}"
+      GATEWAY_UPSTREAM: "${APP_GATEWAY_UPSTREAM_IP}:${APP_GATEWAY_UPSTREAM_PORT}"
+      GATEWAY_CPU_LIMIT: "${APP_GATEWAY_CPU_LIMIT}"
+      GATEWAY_MEMORY_LIMIT: "${APP_GATEWAY_MEMORY_LIMIT}"
+      GATEWAY_PIDS_LIMIT: "${APP_GATEWAY_PIDS_LIMIT}"
     volumes:
       - ./app-gateway/generated/Caddyfile:/etc/caddy/Caddyfile:ro
     logging:

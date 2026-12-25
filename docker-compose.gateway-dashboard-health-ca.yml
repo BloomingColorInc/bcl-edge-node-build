@@ -1,0 +1,11 @@
+services:
+  metrics:
+    environment:
+      DASHBOARD_HEALTH_CA_FILE: /etc/dashboard/app-ca.pem
+    volumes:
+      - type: bind
+        source: "${DASHBOARD_HEALTH_CA_BUNDLE:?Set an absolute path to the application CA bundle}"
+        target: /etc/dashboard/app-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false

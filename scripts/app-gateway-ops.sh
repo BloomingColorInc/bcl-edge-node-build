@@ -982,7 +982,14 @@ cmd_build() {
   prepare_docker
   validate_config
   gateway_snapshot
-  run_compose build "$SERVICE_NAME"
+  local revision=unknown
+  if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    revision="$(git -C "$REPO_ROOT" rev-parse HEAD)" || die "Could not read gateway build revision"
+    if [[ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]]; then revision+="-dirty"; fi
+  else
+    warn "Git revision unavailable; gateway build revision will be unknown"
+  fi
+  run_compose build --build-arg "GATEWAY_BUILD_REVISION=$revision" "$SERVICE_NAME"
   if [[ "${CFG[APP_GATEWAY_AUDIT_ENABLED]}" == true ]]; then
     run_compose build audit-collector
   fi

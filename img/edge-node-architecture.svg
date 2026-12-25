@@ -125,7 +125,7 @@
   <rect x="378" y="488" width="5" height="108" rx="2.5" fill="#d50057"/>
   <text x="399" y="512" class="cardtitle">App Gateway Dashboard</text>
   <text x="399" y="536" class="cardbody">Caddy HTTPS and local login</text>
-  <text x="399" y="558" class="cardbody">Interface + gateway graphs / overlay</text>
+  <text x="399" y="558" class="cardbody" style="font-size:14px">Graphs / overlay · app health · deployment</text>
   <text x="399" y="580" class="cardbody">Lombard: HTTPS TCP 19443</text>
   <rect x="769" y="488" width="340" height="108" rx="12" class="card"/>
   <text x="789" y="512" class="cardtitle">Metrics backend · read-only</text>
@@ -150,6 +150,8 @@
   <text x="810" y="439" class="flow">Gateway cgroup v2 CPU / throttling</text>
   <path d="M 1050 637 V 598" class="optional-path"/>
   <text x="865" y="625" class="flow">Read-only logs + metric status</text>
+  <path d="M 940 488 V 455 H 750 V 421" class="optional-path"/>
+  <text x="399" y="444" class="flow" style="font-size:12px">Opt-in verified HTTPS probes · app SNI/Host</text>
 
   <!-- Distributed polling -->
   <g transform="translate(0 100)">
@@ -203,7 +205,7 @@
 
   <rect x="48" y="1285" width="2064" height="151" rx="16" fill="#fff" stroke="#ded5d9" stroke-width="1.5"/>
   <text x="74" y="1321" class="section">READING THE DIAGRAM</text>
-  <text x="74" y="1354" class="foot">Separate gateway / dashboard Compose projects. Dashed paths: opt-in audit logs + metrics. No dashboard Docker socket; not a live inventory.</text>
+  <text x="74" y="1354" class="foot">Separate gateway / dashboard Compose projects. Dashed paths: opt-in audit metrics + app health probes. Gateway-reported deployment info; no dashboard Docker socket.</text>
   <text x="74" y="1382" class="foot">Gateway bytes: approved active TLS streams, counted once per direction; no rejected streams or tunnel overhead. Interface / NetBird traffic includes other workloads.</text>
   <text x="74" y="1410" class="foot">CPU requires cgroup v2. Metrics suggest, not prove, bottlenecks. DNS, firewall, NetBird policy, client trust, and app authorization remain separate requirements.</text>
 </svg>

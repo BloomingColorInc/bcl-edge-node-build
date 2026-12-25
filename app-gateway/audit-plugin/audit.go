@@ -30,13 +30,14 @@ type event struct {
 }
 
 type sender struct {
-	queue    chan event
-	dropped  atomic.Uint64
-	counter  atomic.Uint64
-	instance string
-	logger   *zap.Logger
-	meter    meter
-	started  time.Time
+	queue      chan event
+	dropped    atomic.Uint64
+	counter    atomic.Uint64
+	instance   string
+	logger     *zap.Logger
+	meter      meter
+	started    time.Time
+	deployment *deployment
 }
 
 var shared struct {
@@ -62,10 +63,11 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 	}
 	shared.once.Do(func() {
 		s := &sender{
-			queue:    make(chan event, 4096),
-			instance: fmt.Sprintf("%d", time.Now().UnixNano()),
-			logger:   ctx.Logger(h),
-			started:  time.Now(),
+			queue:      make(chan event, 4096),
+			instance:   fmt.Sprintf("%d", time.Now().UnixNano()),
+			logger:     ctx.Logger(h),
+			started:    time.Now(),
+			deployment: runningDeployment(),
 		}
 		shared.sender = s
 		go s.run(ctx)
@@ -172,6 +174,7 @@ func (s *sender) run(ctx caddy.Context) {
 			snapshot := s.meter.snapshot()
 			snapshot.Uptime = time.Since(s.started).Seconds()
 			snapshot.CPU, snapshot.CPUError = readCPU("/sys/fs/cgroup/cpu.stat")
+			snapshot.Deployment = s.deployment
 			send(event{Type: "heartbeat", Time: float64(time.Now().UnixNano()) / 1e9, Instance: s.instance, Metrics: &snapshot})
 		}
 	}

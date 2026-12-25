@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,12 +17,47 @@ type cpuMetrics struct {
 }
 
 type metrics struct {
-	Upload   uint64      `json:"upload_bytes"`
-	Download uint64      `json:"download_bytes"`
-	Active   uint64      `json:"active_connections"`
-	Uptime   float64     `json:"uptime_seconds"`
-	CPU      *cpuMetrics `json:"cpu"`
-	CPUError string      `json:"cpu_error,omitempty"`
+	Upload     uint64      `json:"upload_bytes"`
+	Download   uint64      `json:"download_bytes"`
+	Active     uint64      `json:"active_connections"`
+	Uptime     float64     `json:"uptime_seconds"`
+	CPU        *cpuMetrics `json:"cpu"`
+	CPUError   string      `json:"cpu_error,omitempty"`
+	Deployment *deployment `json:"deployment,omitempty"`
+}
+
+type deployment struct {
+	CaddyVersion  string `json:"caddy_version"`
+	L4Revision    string `json:"l4_revision"`
+	BuildRevision string `json:"build_revision"`
+	Hostnames     string `json:"hostnames"`
+	Listener      string `json:"listener"`
+	Upstream      string `json:"upstream"`
+	CPULimit      string `json:"cpu_limit"`
+	MemoryLimit   string `json:"memory_limit"`
+	PidsLimit     string `json:"pids_limit"`
+}
+
+func runningDeployment() *deployment {
+	version := "unknown"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/caddyserver/caddy/v2" {
+				version = dep.Version
+			}
+		}
+	}
+	return &deployment{
+		CaddyVersion:  version,
+		L4Revision:    os.Getenv("GATEWAY_L4_REVISION"),
+		BuildRevision: os.Getenv("GATEWAY_BUILD_REVISION"),
+		Hostnames:     os.Getenv("GATEWAY_ENABLED_HOSTNAMES"),
+		Listener:      os.Getenv("GATEWAY_LISTENER"),
+		Upstream:      os.Getenv("GATEWAY_UPSTREAM"),
+		CPULimit:      os.Getenv("GATEWAY_CPU_LIMIT"),
+		MemoryLimit:   os.Getenv("GATEWAY_MEMORY_LIMIT"),
+		PidsLimit:     os.Getenv("GATEWAY_PIDS_LIMIT"),
+	}
 }
 
 type meter struct {

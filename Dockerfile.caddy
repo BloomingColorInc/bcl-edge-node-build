@@ -20,10 +20,15 @@ FROM caddy:2.11.9-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427
 
 ARG CADDY_VERSION=2.11.9
 ARG CADDY_L4_REVISION=83261eddca6a4a20bcdb8790f6393d9e6f140abf
+ARG GATEWAY_BUILD_REVISION=unknown
+
+ENV GATEWAY_L4_REVISION=${CADDY_L4_REVISION} \
+    GATEWAY_BUILD_REVISION=${GATEWAY_BUILD_REVISION}
 
 LABEL org.opencontainers.image.title="BloomingEdge Internal Apps Gateway" \
       org.opencontainers.image.description="Caddy Layer 4 TLS passthrough gateway" \
       org.opencontainers.image.version="${CADDY_VERSION}" \
+      org.opencontainers.image.revision="${GATEWAY_BUILD_REVISION}" \
       org.opencontainers.image.source="https://github.com/BloomingColorInc/bcl-edge-node-build" \
       org.opencontainers.image.licenses="Apache-2.0" \
       com.bloomingcolor.caddy-l4.revision="${CADDY_L4_REVISION}"

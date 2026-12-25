@@ -10,12 +10,14 @@ from pathlib import Path
 import re
 import socket
 import socketserver
+import ssl
 import sqlite3
 import stat
 import threading
 import time
 from collections import deque
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,6 +38,122 @@ ASSETS = {
     "/logo.svg": ("logo.svg", "image/svg+xml"),
     "/logo-light.svg": ("logo-light.svg", "image/svg+xml"),
 }
+
+HEALTH_INTERVAL = 60
+HEALTH_TIMEOUT = 3
+DEFAULT_HEALTH_STATUSES = tuple(range(200, 400)) + (401, 403)
+
+
+def enabled_hostnames(value):
+    names = value.split(",") if value else []
+    if len(names) > 32 or len(set(names)) != len(names):
+        raise ValueError("Gateway hostnames must be unique; at most 32 are supported")
+    for name in names:
+        if len(name) > 253 or "." not in name or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in name.split(".")
+        ):
+            raise ValueError(f"Invalid gateway hostname: {name}")
+    return names
+
+
+class HealthChecks:
+    def __init__(self, address, port, hostnames, enabled=False, overrides="{}", cafile=None):
+        self.address = str(ipaddress.IPv4Address(address))
+        self.port = int(port)
+        if not 1 <= self.port <= 65535:
+            raise ValueError("Invalid health-check gateway port")
+        self.enabled = enabled
+        settings = json.loads(overrides)
+        if not isinstance(settings, dict) or set(settings) - set(hostnames):
+            raise ValueError("Health-check overrides must refer only to enabled gateway hostnames")
+        self.probes = []
+        for hostname in hostnames:
+            config = settings.get(hostname, {})
+            if not isinstance(config, dict) or set(config) - {"path", "statuses"}:
+                raise ValueError(f"Invalid health-check settings for {hostname}")
+            path = config.get("path", "/")
+            statuses = config.get("statuses", DEFAULT_HEALTH_STATUSES)
+            if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
+                    or len(path) > 1024 or any(ord(char) < 33 or ord(char) > 126 or char in "\\?#" for char in path)):
+                raise ValueError(f"Invalid health-check path for {hostname}")
+            if (not isinstance(statuses, (list, tuple)) or not statuses or len(statuses) > 400
+                    or any(type(code) is not int or not 200 <= code <= 599 for code in statuses)):
+                raise ValueError(f"Invalid expected HTTP statuses for {hostname}")
+            self.probes.append((hostname, path, statuses))
+        self.context = ssl.create_default_context(cafile=cafile) if enabled else None
+        self.results = []
+        self.lock = threading.Lock()
+
+    def probe(self, config):
+        hostname, path, statuses = config
+        started = time.monotonic()
+        deadline = started + HEALTH_TIMEOUT
+        result = {"hostname": hostname, "path": path, "checked": time.time(), "reachable": False,
+                  "http_status": None, "latency_ms": None, "certificate_expires": None, "error": None}
+
+        def remaining():
+            duration = deadline - time.monotonic()
+            if duration <= 0:
+                raise TimeoutError("Health-check deadline exceeded")
+            return duration
+
+        try:
+            with socket.create_connection((self.address, self.port), timeout=remaining()) as raw:
+                with self.context.wrap_socket(raw, server_hostname=hostname, do_handshake_on_connect=False) as conn:
+                    conn.settimeout(remaining())
+                    conn.do_handshake()
+                    expiry = conn.getpeercert().get("notAfter")
+                    if expiry is None:
+                        raise ValueError("Verified certificate has no expiry timestamp")
+                    result["certificate_expires"] = ssl.cert_time_to_seconds(expiry)
+                    host = hostname if self.port == 443 else f"{hostname}:{self.port}"
+                    request = f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: BloomingEdge-Health/1\r\nConnection: close\r\n\r\n"
+                    conn.settimeout(remaining())
+                    conn.sendall(request.encode("ascii"))
+                    headers = bytearray()
+                    while b"\r\n\r\n" not in headers:
+                        conn.settimeout(remaining())
+                        part = conn.recv(min(4096, 16384 - len(headers)))
+                        if not part:
+                            raise ValueError("Incomplete HTTP response headers")
+                        headers.extend(part)
+                        if len(headers) >= 16384 and b"\r\n\r\n" not in headers:
+                            raise ValueError("HTTP response headers exceed 16 KiB")
+                    status_line = bytes(headers).split(b"\r\n", 1)[0]
+                    match = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?", status_line)
+                    if match is None:
+                        raise ValueError("Invalid HTTP response status")
+                    code = int(match[1])
+                    result["http_status"] = code
+                    result["reachable"] = code in statuses
+                    if not result["reachable"]:
+                        result["error"] = f"Unexpected HTTP status {code}"
+        except (OSError, ValueError) as exc:
+            result["error"] = str(exc)
+        result["checked"] = time.time()
+        result["latency_ms"] = round((time.monotonic() - started) * 1000, 1)
+        return result
+
+    def check(self):
+        if not self.enabled:
+            return
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(self.probe, self.probes))
+        with self.lock:
+            self.results = results
+
+    def snapshot(self):
+        with self.lock:
+            results = [dict(item) for item in self.results]
+        return {"enabled": self.enabled, "interval_seconds": HEALTH_INTERVAL,
+                "timeout_seconds": HEALTH_TIMEOUT, "hostnames": [item[0] for item in self.probes],
+                "results": results}
+
+    def run(self):
+        while self.enabled:
+            self.check()
+            time.sleep(HEALTH_INTERVAL)
 
 
 def parse_connections(text, address, port):
@@ -89,6 +207,8 @@ class Sampler:
         self.previous_netbird = None
         self.previous_gateway = None
         self.lock = threading.Lock()
+        self.health = None
+        self.desired_deployment = {}
 
     def sample(self):
         now = time.time()
@@ -101,6 +221,7 @@ class Sampler:
             "gateway_active_connections": None, "gateway_cpu_percent": None,
             "gateway_throttled_seconds_per_second": None, "gateway_throttled_periods": None,
             "gateway_status": "Connection logging disabled; enable it for gateway metrics.",
+            "gateway_deployment": None, "gateway_uptime_seconds": None,
             "gateway_errors": [], "netbird_errors": [],
             "netbird_rx_bytes_per_second": None, "netbird_tx_bytes_per_second": None,
         }
@@ -148,6 +269,8 @@ class Sampler:
     def sample_gateway(self, result, now):
         try:
             item = gateway_metrics(AUDIT_DIR, now)
+            result["gateway_uptime_seconds"] = item["uptime_seconds"]
+            result["gateway_deployment"] = item.get("deployment")
             result["gateway_upload_bytes"] = item["upload_bytes"]
             result["gateway_download_bytes"] = item["download_bytes"]
             result["gateway_active_connections"] = item["active_connections"]
@@ -197,6 +320,8 @@ class Sampler:
             "site_code": self.site_code or None,
             "interval_seconds": INTERVAL,
             "history": history,
+            "health_checks": self.health.snapshot() if self.health is not None else {"enabled": False, "results": []},
+            "desired_deployment": self.desired_deployment,
         }
 
     def run(self):
@@ -242,6 +367,15 @@ def gateway_metrics(directory, now):
             for key in ("usage_usec", "throttled_usec", "nr_throttled")
         ):
             raise ValueError("Invalid gateway CPU counters")
+    deployment = item.get("deployment")
+    if deployment is not None:
+        fields = {"caddy_version", "l4_revision", "build_revision", "hostnames", "listener",
+                  "upstream", "cpu_limit", "memory_limit", "pids_limit"}
+        if not isinstance(deployment, dict) or set(deployment) != fields or any(
+            not isinstance(value, str) or len(value) > (8192 if key == "hostnames" else 255)
+            or any(ord(char) < 32 for char in value) for key, value in deployment.items()
+        ):
+            raise ValueError("Invalid gateway deployment metadata")
     return item
 
 
@@ -493,12 +627,32 @@ def main():
         site_code=os.environ.get("DASHBOARD_SITE_CODE", ""),
         netbird_interface=os.environ.get("NETBIRD_INTERFACE", "wt0"),
     )
+    health_enabled = os.environ.get("DASHBOARD_HEALTH_CHECKS_ENABLED", "false")
+    if health_enabled not in ("true", "false"):
+        raise ValueError("DASHBOARD_HEALTH_CHECKS_ENABLED must be true or false")
+    hostnames = enabled_hostnames(os.environ.get("DASHBOARD_GATEWAY_HOSTNAMES", ""))
+    if health_enabled == "true" and not hostnames:
+        raise ValueError("Health checks require enabled gateway hostnames")
+    sampler.health = HealthChecks(
+        os.environ["GATEWAY_LISTEN_IP"], os.environ["GATEWAY_LISTEN_PORT"], hostnames, enabled=health_enabled == "true",
+        overrides=os.environ.get("DASHBOARD_HEALTH_CHECKS_JSON") or "{}",
+        cafile=os.environ.get("DASHBOARD_HEALTH_CA_FILE") or None,
+    )
+    sampler.desired_deployment = {
+        "hostnames": hostnames,
+        "upstream": os.environ.get("DASHBOARD_GATEWAY_UPSTREAM") or None,
+        "cpu_limit": os.environ.get("DASHBOARD_GATEWAY_CPU_LIMIT") or None,
+        "memory_limit": os.environ.get("DASHBOARD_GATEWAY_MEMORY_LIMIT") or None,
+        "pids_limit": os.environ.get("DASHBOARD_GATEWAY_PIDS_LIMIT") or None,
+    }
     prepare_socket(SOCKET_PATH)
     os.umask(0o077)
     Handler.sampler = sampler
     with Server(str(SOCKET_PATH), Handler) as server:
         sampler.sample()
         threading.Thread(target=sampler.run, daemon=True).start()
+        if sampler.health.enabled:
+            threading.Thread(target=sampler.health.run, daemon=True).start()
         server.serve_forever()
 
 

@@ -35,6 +35,7 @@ Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
   status                 Show dashboard container state
   validate               Check dashboard files and Compose configuration
   deploy | redeploy      Build and recreate the dashboard containers
+  enable-health-checks   Enable verified-TLS per-app checks and redeploy dashboard
   start                  Start existing dashboard containers (no build or recreation)
   stop                   Stop dashboard containers, preserving configuration
   restart                Restart existing dashboard containers
@@ -87,7 +88,7 @@ prepare_docker() {
 }
 
 run_compose() {
-  local -a audit_file=() ca_file=() site_file=()
+  local -a audit_file=() ca_file=() site_file=() health_ca_file=()
   local site_code="" result=0
   case "${1:-}" in
     up|config)
@@ -97,6 +98,13 @@ run_compose() {
       if gateway_audit_enabled; then
         audit_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-audit.yml")
       fi
+      local health_ca
+      health_ca="$(config_value "$CONFIG_FILE" DASHBOARD_HEALTH_CA_BUNDLE)"
+      if [[ -n "$health_ca" ]]; then
+        [[ "$health_ca" == /* && -f "$health_ca" && -r "$health_ca" && ! -L "$health_ca" ]] \
+          || die "Application CA bundle must be an absolute, readable regular file, not a symlink"
+        health_ca_file=(--file "$REPO_ROOT/docker-compose.gateway-dashboard-health-ca.yml")
+      fi
       site_code="$(config_value "$REPO_ROOT/app-gateway/gateway.env" APP_GATEWAY_SITE_CODE)"
       if [[ ! "$site_code" =~ ^[A-Z][A-Z0-9_-]{1,15}$ ]]; then
         printf '%s\n' "WARNING: Gateway site code is missing, invalid, or duplicated; the dashboard will show Site unavailable." >&2
@@ -104,14 +112,30 @@ run_compose() {
       fi
       SITE_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/gateway-dashboard-site.XXXXXXXX")" || die "Could not create temporary site configuration"
       printf 'DASHBOARD_SITE_CODE=%s\n' "$site_code" > "$SITE_ENV_FILE" || die "Could not write temporary site configuration"
+      local gateway_env="$REPO_ROOT/app-gateway/gateway.env" field value
+      for field in HOSTNAMES UPSTREAM CPU_LIMIT MEMORY_LIMIT PIDS_LIMIT; do
+        case "$field" in
+          HOSTNAMES) value="$(config_value "$gateway_env" APP_GATEWAY_ENABLED_HOSTNAMES)" ;;
+          UPSTREAM)
+            value="$(config_value "$gateway_env" APP_GATEWAY_UPSTREAM_IP)"
+            [[ -z "$value" ]] || value+=":$(config_value "$gateway_env" APP_GATEWAY_UPSTREAM_PORT)"
+            ;;
+          *) value="$(config_value "$gateway_env" "APP_GATEWAY_$field")" ;;
+        esac
+        [[ "$value" =~ ^[A-Za-z0-9.,:_-]*$ ]] || die "Invalid gateway deployment field: $field"
+        printf 'DASHBOARD_GATEWAY_%s=%s\n' "$field" "$value" >> "$SITE_ENV_FILE" || die "Could not write gateway deployment information"
+      done
       site_file=(--env-file "$SITE_ENV_FILE")
       ;;
   esac
   env -u DASHBOARD_UID -u DASHBOARD_GID -u DASHBOARD_TLS_MODE -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT -u DASHBOARD_SITE_CODE \
+    -u DASHBOARD_GATEWAY_HOSTNAMES -u DASHBOARD_GATEWAY_UPSTREAM -u DASHBOARD_GATEWAY_CPU_LIMIT \
+    -u DASHBOARD_GATEWAY_MEMORY_LIMIT -u DASHBOARD_GATEWAY_PIDS_LIMIT -u DASHBOARD_HEALTH_CHECKS_ENABLED \
+    -u DASHBOARD_HEALTH_CHECKS_JSON -u DASHBOARD_HEALTH_CA_BUNDLE \
     -u GATEWAY_INTERFACE -u NETBIRD_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
     -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
-    --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "${ca_file[@]}" "$@" || result=$?
+    --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "${ca_file[@]}" "${health_ca_file[@]}" "$@" || result=$?
   if [[ -n "$SITE_ENV_FILE" ]]; then
     rm -f -- "$SITE_ENV_FILE" || die "Could not remove temporary site configuration"
     SITE_ENV_FILE=""
@@ -482,6 +506,9 @@ wizard() {
   printf 'DASHBOARD_UID=%s\nDASHBOARD_GID=%s\nGATEWAY_LISTEN_IP=%s\nGATEWAY_LISTEN_PORT=%s\nGATEWAY_INTERFACE=%s\n' \
     "$uid" "$gid" "$gateway_ip" "$gateway_port" "$interface" > "$WIZARD_STAGE/dashboard.env"
   printf 'NETBIRD_INTERFACE=%s\n' "$tunnel_interface" >> "$WIZARD_STAGE/dashboard.env"
+  if [[ -f "$CONFIG_FILE" ]]; then
+    awk -F= '$1 ~ /^DASHBOARD_HEALTH_(CHECKS_ENABLED|CHECKS_JSON|CA_BUNDLE)$/ {print}' "$CONFIG_FILE" >> "$WIZARD_STAGE/dashboard.env"
+  fi
   [[ "$local_ca" == false ]] || printf 'DASHBOARD_TLS_MODE=internal\n' >> "$WIZARD_STAGE/dashboard.env"
   {
     printf '{\n\tadmin off\n'
@@ -630,6 +657,28 @@ cmd_enable_logging() {
   printf '%s\n' "This deploys the gateway, collector, and dashboard. Gateway connections will be interrupted."
   confirm_action "Enable connection logging and recreate the gateway and dashboard?"
   deploy_audit_gateway "$uid" "$gid"
+  cmd_deploy --yes
+}
+
+cmd_enable_health_checks() {
+  [[ $# -eq 0 && -t 0 ]] || die "Health-check setup requires an interactive terminal"
+  check_files
+  [[ "$(id -u)" == "$(config_value "$CONFIG_FILE" DASHBOARD_UID)" && EUID -ne 0 ]] \
+    || die "Run as the configured non-root dashboard owner"
+  [[ -n "$(config_value "$REPO_ROOT/app-gateway/gateway.env" APP_GATEWAY_ENABLED_HOSTNAMES)" ]] \
+    || die "Health checks require configured enabled application hostnames"
+  printf '%s\n' "Checks send GET / through the gateway every 60 seconds, with verified TLS and no redirects followed."
+  printf '%s\n' "Default reachable statuses: 2xx, 3xx, 401, 403. Configure per-app overrides in dashboard.env if needed."
+  printf '%s\n' "Probes add traffic and audit events. This redeploys only the dashboard and preserves credentials."
+  confirm_action "Enable application health checks and redeploy the dashboard?"
+  local backup temporary
+  backup="$(mktemp "$PRIVATE_DIR/dashboard.env.backup.XXXXXXXX")" || die "Could not create configuration backup"
+  cp -- "$CONFIG_FILE" "$backup" || die "Could not back up dashboard configuration"
+  temporary="$(mktemp "$PRIVATE_DIR/dashboard.env.health.XXXXXXXX")" || die "Could not create configuration staging file"
+  awk -F= '$1 !~ /^[[:space:]]*DASHBOARD_HEALTH_CHECKS_ENABLED[[:space:]]*$/ {print}' "$CONFIG_FILE" > "$temporary"
+  printf 'DASHBOARD_HEALTH_CHECKS_ENABLED=true\n' >> "$temporary"
+  mv -- "$temporary" "$CONFIG_FILE" || die "Could not save health-check configuration"
+  printf 'Previous configuration backup: %s\n' "$backup"
   cmd_deploy --yes
 }
 
@@ -796,6 +845,8 @@ menu() {
       "$(ui_menu_item 11 "Enable local dashboard CA")" \
       "$(ui_menu_item 12 "Show dashboard CA certificate")" \
       "$(ui_menu_item 13 "Trust a dashboard CA on this workstation")"
+    ui_panel "Application Health" "bright_magenta" \
+      "$(ui_menu_item 14 "Enable per-app health checks")"
     ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
     read -r -p "Select action > " choice
     case "$choice" in
@@ -812,6 +863,7 @@ menu() {
       11) command=(enable-local-ca); action_label="Enable Local Dashboard CA" ;;
       12) command=(show-local-ca); action_label="Show Dashboard CA Certificate" ;;
       13) command=(trust-local-ca); action_label="Trust Dashboard CA on This Workstation" ;;
+      14) command=(enable-health-checks); action_label="Enable Per-App Health Checks" ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
@@ -835,6 +887,7 @@ main() {
     start|stop|restart|remove) cmd_mutate "$command" "$@" ;;
     logs) cmd_logs "$@" ;;
     enable-logging) cmd_enable_logging "$@" ;;
+    enable-health-checks) cmd_enable_health_checks "$@" ;;
     enable-local-ca) cmd_enable_local_ca "$@" ;;
     show-local-ca) cmd_show_local_ca "$@" ;;
     trust-local-ca) cmd_trust_local_ca "$@" ;;
