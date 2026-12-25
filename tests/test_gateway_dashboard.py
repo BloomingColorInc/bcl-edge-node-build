@@ -106,7 +106,73 @@ class MetricsTests(unittest.TestCase):
             mock.patch.object(dashboard.Handler, "sampler"),
         ):
             dashboard.main()
-            sampler.assert_called_once_with("127.0.0.1", "8080", "lo", site_code="LOM")
+            sampler.assert_called_once_with("127.0.0.1", "8080", "lo", site_code="LOM", netbird_interface="wt0")
+
+    def test_gateway_rates_duplicate_loss_reset_and_cpu(self):
+        sampler = dashboard.Sampler("127.0.0.1", 443, "lo")
+        item = {"instance": "one", "uptime_seconds": 5, "upload_bytes": 100, "download_bytes": 200,
+                "active_connections": 1, "cpu": {"usage_usec": 1000000, "throttled_usec": 0, "nr_throttled": 0}}
+
+        def sample(value):
+            result = {"gateway_errors": []}
+            with mock.patch.object(dashboard, "gateway_metrics", return_value=value):
+                sampler.sample_gateway(result, 100)
+            return result
+
+        self.assertNotIn("gateway_upload_bytes_per_second", sample(item))
+        duplicate = sample(item.copy())
+        self.assertIn("new", duplicate["gateway_status"])
+        self.assertIs(sampler.previous_gateway, item)
+        # A lost datagram is recovered by cumulative totals over the producer's elapsed time.
+        advanced = {**item, "uptime_seconds": 15, "upload_bytes": 1100, "download_bytes": 2200,
+                    "cpu": {"usage_usec": 6000000, "throttled_usec": 2000000, "nr_throttled": 4}}
+        result = sample(advanced)
+        self.assertEqual(result["gateway_upload_bytes_per_second"], 100)
+        self.assertEqual(result["gateway_download_bytes_per_second"], 200)
+        self.assertEqual(result["gateway_cpu_percent"], 50)
+        self.assertEqual(result["gateway_throttled_seconds_per_second"], 0.2)
+        self.assertEqual(result["gateway_throttled_periods"], 4)
+        reset = sample({**advanced, "uptime_seconds": 20, "upload_bytes": 0})
+        self.assertNotIn("gateway_upload_bytes_per_second", reset)
+        self.assertIn("reset", reset["gateway_errors"][0])
+        restarted = sample({**item, "instance": "two"})
+        self.assertIn("restarted", restarted["gateway_errors"][0])
+        no_cpu = {**item, "instance": "two", "uptime_seconds": 10, "cpu": None, "cpu_error": "missing cpu.stat"}
+        for _ in range(2):
+            self.assertTrue(any("missing cpu.stat" in error for error in sample(no_cpu)["gateway_errors"]))
+        with mock.patch.object(dashboard, "gateway_metrics", side_effect=ValueError("stale")):
+            result = {"gateway_errors": []}
+            sampler.sample_gateway(result, 100)
+            self.assertIn("stale", result["gateway_errors"][0])
+            self.assertIsNone(sampler.previous_gateway)
+
+    def test_gateway_snapshot_validation_and_optional_netbird(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            now = time.time()
+            item = {"instance": "one", "time": now, "received": now, "uptime_seconds": 5,
+                    "upload_bytes": 0, "download_bytes": 0, "active_connections": 0, "cpu": None}
+            status = {"updated": now, "producer_instance": "one", "gateway_metrics": item}
+            (path / "status.json").write_text(json.dumps(status))
+            self.assertEqual(dashboard.gateway_metrics(path, now), item)
+            with self.assertRaisesRegex(ValueError, "stale"):
+                dashboard.gateway_metrics(path, now + 21)
+            for invalid in (True, -1, float("nan")):
+                with self.subTest(invalid=invalid):
+                    (path / "status.json").write_text(json.dumps({**status, "gateway_metrics": {**item, "upload_bytes": invalid}}))
+                    with self.assertRaisesRegex(ValueError, "counter"):
+                        dashboard.gateway_metrics(path, now)
+            (path / "tcp").write_text(TCP)
+            (path / "dev").write_text(DEV)
+            sampler = dashboard.Sampler("192.9.200.249", 443, "wt0", path, netbird_interface="wt0")
+            with mock.patch.object(dashboard.time, "monotonic", side_effect=[10, 15, 20]):
+                sampler.sample()
+                (path / "dev").write_text(DEV.replace("1000", "1500").replace("2000", "3000"))
+                result = sampler.sample()
+                self.assertEqual(result["netbird_rx_bytes_per_second"], result["rx_bytes_per_second"])
+                self.assertEqual(result["netbird_tx_bytes_per_second"], 200)
+                (path / "dev").unlink()
+                self.assertTrue(sampler.sample()["netbird_errors"])
 
     def test_connection_log_pagination_and_health(self):
         with tempfile.TemporaryDirectory() as directory:

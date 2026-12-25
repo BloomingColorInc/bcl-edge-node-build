@@ -20,6 +20,18 @@ spec.loader.exec_module(collector)
 
 
 class CollectorTests(unittest.TestCase):
+    def test_metrics_validation(self):
+        metrics = {"upload_bytes": 123, "download_bytes": 456, "active_connections": 2,
+                   "uptime_seconds": 5.5, "cpu": {"usage_usec": 300, "throttled_usec": 10, "nr_throttled": 1}}
+        event = {"type": "heartbeat", "time": time.time(), "instance": "one", "dropped": 0, "metrics": metrics}
+        self.assertEqual(collector.validate_event(json.dumps(event).encode())["metrics"], metrics)
+        for key, value in (("upload_bytes", True), ("download_bytes", -1), ("uptime_seconds", float("nan")),
+                           ("cpu", {"usage_usec": 0}), ("cpu_error", 1)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                collector.validate_event(json.dumps({**event, "metrics": {**metrics, key: value}}).encode())
+        with self.assertRaises(ValueError):
+            collector.validate_event(json.dumps({**event, "type": "accepted"}).encode())
+
     def test_index_backfill_batches_partial_record_and_expiry(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
@@ -131,6 +143,8 @@ class CollectorTests(unittest.TestCase):
                     heartbeat_sent = time.time()
                     sender.sendto(json.dumps({
                         "type": "heartbeat", "time": heartbeat_sent, "instance": "1", "dropped": 0,
+                        "metrics": {"upload_bytes": 123, "download_bytes": 456, "active_connections": 1,
+                                    "uptime_seconds": 5, "cpu": None},
                     }).encode(), str(socket_path))
                 deadline = time.monotonic() + 8
                 status_path = root / "status.json"
@@ -144,6 +158,8 @@ class CollectorTests(unittest.TestCase):
                 self.assertGreaterEqual(status["updated"], heartbeat_sent + 4)
                 self.assertEqual(status["collector_dropped"], 1)
                 self.assertIn("simulated disk full", status["error"])
+                self.assertEqual(status["gateway_metrics"]["upload_bytes"], 123)
+                self.assertEqual(status["gateway_metrics"]["instance"], "1")
             finally:
                 process.terminate()
                 process.communicate(timeout=5)

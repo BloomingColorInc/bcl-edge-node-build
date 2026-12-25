@@ -248,10 +248,15 @@ def validate_event(data):
     item = json.loads(data)
     if not isinstance(item, dict) or item.get("type") not in {"start", "accepted", "rejected", "incomplete", "heartbeat"}:
         raise ValueError("Invalid audit event")
-    if not isinstance(item.get("time"), (float, int)) or not isinstance(item.get("instance"), str):
+    if (type(item.get("time")) not in (float, int) or not 0 < item["time"] < float("inf")
+            or not isinstance(item.get("instance"), str) or not 0 < len(item["instance"]) <= 255):
         raise ValueError("Invalid audit event metadata")
     if not isinstance(item.get("dropped"), int) or item["dropped"] < 0:
         raise ValueError("Invalid audit drop counter")
+    if "metrics" in item:
+        if item["type"] != "heartbeat":
+            raise ValueError("Metrics require a heartbeat")
+        validate_metrics(item["metrics"])
     if item["type"] != "heartbeat":
         for field in ("id", "remote", "local"):
             if not isinstance(item.get(field), str) or not item[field] or len(item[field]) > 255:
@@ -259,6 +264,26 @@ def validate_event(data):
         if "server_name" in item and (not isinstance(item["server_name"], str) or len(item["server_name"]) > 253):
             raise ValueError("Invalid audit server name")
     return item
+
+
+def validate_metrics(item):
+    if not isinstance(item, dict):
+        raise ValueError("Invalid gateway metrics")
+    for field in ("upload_bytes", "download_bytes", "active_connections"):
+        if type(item.get(field)) is not int or not 0 <= item[field] <= 2**64 - 1:
+            raise ValueError(f"Invalid gateway counter: {field}")
+    uptime = item.get("uptime_seconds")
+    if type(uptime) not in (float, int) or not 0 < uptime < float("inf"):
+        raise ValueError("Invalid gateway uptime")
+    cpu = item.get("cpu")
+    if cpu is not None:
+        if not isinstance(cpu, dict):
+            raise ValueError("Invalid gateway CPU metrics")
+        for field in ("usage_usec", "throttled_usec", "nr_throttled"):
+            if type(cpu.get(field)) is not int or not 0 <= cpu[field] <= 2**64 - 1:
+                raise ValueError(f"Invalid gateway CPU counter: {field}")
+    if "cpu_error" in item and (not isinstance(item["cpu_error"], str) or len(item["cpu_error"]) > 1024):
+        raise ValueError("Invalid gateway CPU error")
 
 
 def prepare_socket(path):
@@ -312,9 +337,16 @@ def main():
             if data is not None:
                 try:
                     item = validate_event(data)
+                    if status["producer_instance"] != item["instance"]:
+                        status.pop("gateway_metrics", None)
                     status["producer_updated"] = now
                     status["producer_instance"] = item["instance"]
                     status["producer_dropped"] = item["dropped"]
+                    if "metrics" in item:
+                        status["gateway_metrics"] = {
+                            **item["metrics"], "instance": item["instance"],
+                            "time": item["time"], "received": now,
+                        }
                     if item["type"] != "heartbeat":
                         store.append(item, now)
                         status["error"] = None

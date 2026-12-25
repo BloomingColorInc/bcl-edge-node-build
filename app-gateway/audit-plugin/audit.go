@@ -18,14 +18,15 @@ import (
 const socketPath = "/run/gateway-audit/ingest.sock"
 
 type event struct {
-	Type       string  `json:"type"`
-	Time       float64 `json:"time"`
-	Instance   string  `json:"instance"`
-	ID         string  `json:"id,omitempty"`
-	Remote     string  `json:"remote,omitempty"`
-	Local      string  `json:"local,omitempty"`
-	ServerName string  `json:"server_name,omitempty"`
-	Dropped    uint64  `json:"dropped"`
+	Type       string   `json:"type"`
+	Time       float64  `json:"time"`
+	Instance   string   `json:"instance"`
+	ID         string   `json:"id,omitempty"`
+	Remote     string   `json:"remote,omitempty"`
+	Local      string   `json:"local,omitempty"`
+	ServerName string   `json:"server_name,omitempty"`
+	Dropped    uint64   `json:"dropped"`
+	Metrics    *metrics `json:"metrics,omitempty"`
 }
 
 type sender struct {
@@ -34,6 +35,8 @@ type sender struct {
 	counter  atomic.Uint64
 	instance string
 	logger   *zap.Logger
+	meter    meter
+	started  time.Time
 }
 
 var shared struct {
@@ -62,6 +65,7 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 			queue:    make(chan event, 4096),
 			instance: fmt.Sprintf("%d", time.Now().UnixNano()),
 			logger:   ctx.Logger(h),
+			started:  time.Now(),
 		}
 		shared.sender = s
 		go s.run(ctx)
@@ -75,6 +79,11 @@ func (h *Handler) Handle(cx *layer4.Connection, next layer4.Handler) error {
 	if h.Mode == "start" {
 		id = fmt.Sprintf("%s-%d", s.instance, s.counter.Add(1))
 		cx.SetVar("gateway_audit_id", id)
+		// Matching may already have prefetched bytes; count them once on admission.
+		counted := &meteredConn{Conn: cx.Conn, meter: &s.meter, pending: uint64(len(cx.MatchingBytes()))}
+		cx.Conn = counted
+		cx.SetVar("gateway_audit_meter", counted)
+		defer counted.finish()
 	}
 	name, _ := cx.Replacer().Get("l4.tls.server_name")
 	serverName, _ := name.(string)
@@ -88,6 +97,13 @@ func (h *Handler) Handle(cx *layer4.Connection, next layer4.Handler) error {
 	s.enqueue(event{Type: outcome, ID: id, Remote: cx.RemoteAddr().String(), Local: cx.LocalAddr().String(), ServerName: serverName})
 	if h.Mode != "start" {
 		cx.SetVar("gateway_audit_decided", true)
+		if h.Mode == "accepted" {
+			if counted, ok := cx.GetVar("gateway_audit_meter").(*meteredConn); ok {
+				counted.accept()
+			} else {
+				return fmt.Errorf("gateway audit accepted handler requires a start handler")
+			}
+		}
 		return next.Handle(cx)
 	}
 	err := next.Handle(cx)
@@ -152,8 +168,11 @@ func (s *sender) run(ctx caddy.Context) {
 			return
 		case e := <-s.queue:
 			send(e)
-		case now := <-ticker.C:
-			send(event{Type: "heartbeat", Time: float64(now.UnixNano()) / 1e9, Instance: s.instance})
+		case <-ticker.C:
+			snapshot := s.meter.snapshot()
+			snapshot.Uptime = time.Since(s.started).Seconds()
+			snapshot.CPU, snapshot.CPUError = readCPU("/sys/fs/cgroup/cpu.stat")
+			send(event{Type: "heartbeat", Time: float64(time.Now().UnixNano()) / 1e9, Instance: s.instance, Metrics: &snapshot})
 		}
 	}
 }

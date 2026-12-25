@@ -674,6 +674,15 @@ Validate the new integration on an approved isolated host before production use.
 Samples are taken every five seconds and kept in memory for up to 30 minutes. Connection counts match the configured
 local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
 identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP requests.
+The existing interface RX/TX graphs remain available alongside gateway-only upload/download and NetBird
+tunnel-interface graphs. Enable connection logging and rebuild/redeploy the gateway, collector, and dashboard
+to obtain gateway counters; disabled, stale, and missing sources are explicitly labeled, not shown as zero.
+Gateway totals include active approved TLS streams (including handshake bytes), count each direction once, and
+reset on Caddy restart. Rejected streams and tunnel overhead are excluded. An optional dashed overlay compares
+gateway rates with interface RX/TX on one scale; separate charts share time alignment but scale independently.
+NetBird graphs show all traffic on `NETBIRD_INTERFACE` (default `wt0`), not just gateway traffic. Gateway-container
+CPU and throttling indicators require cgroup v2; 100% CPU means one core. These observations help investigate
+bottlenecks but cannot alone attribute them to Caddy, NetBird, clients, or AWS.
 The header and footer remain visible while the dashboard content scrolls.
 The header identifies Lombard or Louisville from the configured gateway site code. Redeploy the dashboard after
 changing the site code; if it is unavailable or invalid, the dashboard displays **Site unavailable**.

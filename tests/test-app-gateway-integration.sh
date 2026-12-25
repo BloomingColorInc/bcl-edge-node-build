@@ -97,7 +97,7 @@ port, cert, key = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"gateway-integration-upstream-ok\n"
+        body = b"x" * 262144 if self.path == "/throughput-test" else b"gateway-integration-upstream-ok\n"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -372,6 +372,82 @@ assert any(e["type"] == "accepted" and e.get("server_name") == "allowed.test.inv
 assert any(e["type"] == "rejected" and e.get("server_name") == "unauthorized.test.invalid" for e in events), events
 assert any(e["type"] == "incomplete" and not e.get("server_name") for e in events), events
 assert sum(e["type"] == "accepted" for e in events) >= 21, events
+PY
+python3 - "$WORK_DIR/audit-data/status.json" "$WORK_DIR/test.crt" "$LISTEN_PORT" <<'PY'
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+path, cert, port = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+
+def snapshot(after):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if path.exists():
+            item = json.loads(path.read_text()).get("gateway_metrics")
+            if item and item["time"] >= after and item["active_connections"] == 0:
+                return item
+        time.sleep(0.1)
+    raise AssertionError("Fresh quiescent gateway snapshot not received")
+
+before = snapshot(time.time())
+# A rejected ClientHello must not affect the approved-stream counters.
+subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}",
+                "-servername", "unauthorized.test.invalid", "-brief"],
+               input=b"", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6)
+incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+tls = ssl.create_default_context(cafile=cert).wrap_bio(
+    incoming, outgoing, server_side=False, server_hostname="allowed.test.invalid")
+upload, download = 0, 0
+response = bytearray()
+with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+    def flush():
+        global upload
+        data = outgoing.read()
+        if data:
+            conn.sendall(data)
+            upload += len(data)
+
+    def receive():
+        global download
+        data = conn.recv(65536)
+        download += len(data)
+        if data:
+            incoming.write(data)
+        return bool(data)
+
+    while True:
+        try:
+            tls.do_handshake()
+            flush()
+            break
+        except ssl.SSLWantReadError:
+            flush()
+            assert receive(), "EOF during TLS handshake"
+    tls.write(b"GET /throughput-test HTTP/1.0\r\nHost: allowed.test.invalid\r\n\r\n")
+    flush()
+    while True:
+        try:
+            data = tls.read(65536)
+            if not data:
+                break
+            response.extend(data)
+        except ssl.SSLWantReadError:
+            flush()
+            if not receive():
+                break
+        except ssl.SSLZeroReturnError:
+            break
+assert bytes(response).split(b"\r\n\r\n", 1)[1] == b"x" * 262144
+after = snapshot(time.time())
+assert after["instance"] == before["instance"]
+assert after["upload_bytes"] - before["upload_bytes"] == upload, (before, after, upload)
+assert after["download_bytes"] - before["download_bytes"] == download, (before, after, download)
+print(f"PASS: exact encrypted gateway counters ({upload} upload, {download} download), rejected traffic excluded.")
 PY
 stop_collector
 curl --silent --show-error --fail --cacert "$WORK_DIR/test.crt" \

@@ -301,10 +301,12 @@ EOF
       || { tail -n 25 "$TEST_ROOT/redeploy-output"; fail "wizard reuse"; }
     cmp -s "$TEST_ROOT/original-caddy" "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "redeploy changed existing Caddyfile"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "redeploy rotated certificate"
+    sed -i 's/^NETBIRD_INTERFACE=.*/NETBIRD_INTERFACE=custom0/' "$TEST_ROOT/app-gateway/dashboard.env"
     printf 'y\ny\n\n\n\n\n19444\n\n\n\nn\nn\nn\ny\n' \
       | timeout 45 script -qec "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' redeploy" /dev/null > "$TEST_ROOT/edit-output" 2>&1 \
       || { tail -n 25 "$TEST_ROOT/edit-output"; fail "wizard edit"; }
     grep -Fq 'https://dashboard.test:19444 {' "$TEST_ROOT/app-gateway/dashboard-private/Caddyfile" || fail "edited dashboard port"
+    grep -Fxq 'NETBIRD_INTERFACE=custom0' "$TEST_ROOT/app-gateway/dashboard.env" || fail "wizard edit lost tunnel interface"
     cmp -s "$TEST_ROOT/original-cert" "$TEST_ROOT/app-gateway/dashboard-private/tls/cert.pem" || fail "edit unexpectedly rotated certificate"
     grep -q 'Previous configuration backup' "$TEST_ROOT/edit-output" || fail "edit reports protected backup"
 

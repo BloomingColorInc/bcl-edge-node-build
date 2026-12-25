@@ -22,7 +22,7 @@
   <main tabindex="0">
     <section class="intro">
       <div><p class="eyebrow">INTERNAL APPS GATEWAY</p><h1>Gateway overview</h1>
-      <p>Live listener and network interface observations for this edge node.</p></div>
+      <p>Live listener, gateway, and network interface observations for this edge node.</p></div>
       <div class="updated" id="updated" role="status">Waiting for samples</div>
     </section>
     <div id="error" class="notice" role="alert" hidden></div>
@@ -31,10 +31,16 @@
       <article class="card"><h2>Established connections</h2><p class="value" id="connections">—</p><p>IPv4 sockets on the configured listener</p></article>
       <article class="card"><h2>Interface receive</h2><p class="value" id="rx">—</p><p class="interface">Interface-wide, not gateway-only</p></article>
       <article class="card"><h2>Interface transmit</h2><p class="value" id="tx">—</p><p class="interface">Interface-wide, not gateway-only</p></article>
+      <article class="card"><h2>Gateway upload</h2><p class="value" id="gateway-upload">—</p><p>Client → AWS · approved TLS streams</p><p id="gateway-upload-total">Waiting for counters</p></article>
+      <article class="card"><h2>Gateway download</h2><p class="value" id="gateway-download">—</p><p>AWS → client · approved TLS streams</p><p id="gateway-download-total">Waiting for counters</p></article>
+      <article class="card"><h2>Gateway container CPU</h2><p class="value" id="gateway-cpu">—</p><p>100% = one CPU core, not percent of quota</p></article>
+      <article class="card"><h2>Gateway CPU throttling</h2><p class="value" id="gateway-throttled">—</p><p>Throttled CPU seconds per elapsed second</p><p id="throttled-periods">Waiting for counters</p></article>
     </section>
     <section class="charts">
       <article class="card chart-card"><h2>Established connections</h2><p>Matching IPv4 local address and port</p><canvas id="connections-chart" aria-label="Established connections history" role="img"></canvas><div class="chart-caption">Last 30 minutes at most · oldest to newest</div></article>
-      <article class="card chart-card"><h2>Interface throughput</h2><p id="interface-label">All traffic on the selected interface</p><canvas id="traffic-chart" aria-label="Interface receive and transmit throughput history" role="img"></canvas><div class="chart-caption"><span class="legend rx"></span> Receive <span class="legend tx"></span> Transmit · bytes/sec</div></article>
+      <article class="card chart-card"><h2>Interface throughput</h2><p id="interface-label">All traffic on the selected interface</p><label class="chart-caption"><input id="gateway-overlay" type="checkbox"> Overlay gateway rates (dashed, same scale)</label><canvas id="traffic-chart" aria-label="Interface receive and transmit throughput history with optional gateway overlay" role="img"></canvas><div class="chart-caption"><span class="legend rx"></span> Receive <span class="legend tx"></span> Transmit · bytes/sec <span id="overlay-legend" hidden><span class="legend upload"></span> Gateway upload <span class="legend download"></span> Gateway download (dashed)</span></div></article>
+      <article class="card chart-card"><h2>Gateway-only throughput</h2><p id="gateway-status" role="status">Checking gateway metrics…</p><canvas id="gateway-chart" aria-label="Approved gateway upload and download throughput history" role="img"></canvas><div class="chart-caption"><span class="legend upload"></span> Client → AWS <span class="legend download"></span> AWS → client · bytes/sec</div></article>
+      <article class="card chart-card"><h2>NetBird tunnel interface throughput</h2><p id="netbird-status" role="status">Checking tunnel interface…</p><canvas id="netbird-chart" aria-label="NetBird interface receive and transmit throughput history" role="img"></canvas><div class="chart-caption"><span class="legend rx"></span> Receive <span class="legend tx"></span> Transmit · all tunnel-interface traffic, not gateway-only</div></article>
     </section>
     <section class="card connection-log" aria-labelledby="connection-log-title">
       <div class="log-heading">
@@ -53,7 +59,7 @@
       <div class="log-table"><table><thead><tr><th>Time</th><th>Outcome</th><th>Client endpoint</th><th>Hostname (SNI)</th></tr></thead><tbody id="log-events"></tbody></table></div>
       <nav id="log-pagination" class="log-controls log-pagination" aria-label="Connection event pages"></nav>
     </section>
-    <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Interface traffic includes other workloads. TLS passthrough does not expose per-app requests. Metric history is kept in memory and resets when the dashboard restarts; connection events are retained separately when enabled.</p></section>
+    <section class="note"><h2>About these measurements</h2><p>A listening socket is not proof of gateway process identity or end-to-end application health. Connection counts are based on the configured local IPv4 endpoint. Gateway counters require connection logging, include active approved TLS streams (including handshake bytes), and exclude rejected streams and tunnel overhead. Each direction is counted once at the client-facing socket. Interface and NetBird traffic include other workloads and may include both proxy legs; their rates are not expected to equal gateway rates. Charts share time alignment but scale independently unless overlaid. CPU metrics describe the whole gateway container and require cgroup v2. Throughput and CPU observations can help investigate bottlenecks, but do not prove whether Caddy, NetBird, clients, or AWS are responsible. TLS passthrough does not expose per-app requests. Metric history is kept in memory and resets when the dashboard restarts; gateway counters reset when Caddy restarts, and connection events are retained separately when enabled.</p></section>
   </main>
   <footer class="footer">BloomingEdge · <span id="footer-year"></span> Blooming Color, Inc.</footer>
 </body>

@@ -108,7 +108,7 @@ run_compose() {
       ;;
   esac
   env -u DASHBOARD_UID -u DASHBOARD_GID -u DASHBOARD_TLS_MODE -u GATEWAY_LISTEN_IP -u GATEWAY_LISTEN_PORT -u DASHBOARD_SITE_CODE \
-    -u GATEWAY_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
+    -u GATEWAY_INTERFACE -u NETBIRD_INTERFACE -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES \
     -u COMPOSE_ENV_FILES -u COMPOSE_PROJECT_DIRECTORY -u COMPOSE_REMOVE_ORPHANS \
     "${DOCKER_CMD[@]}" compose --project-name "$PROJECT_NAME" --project-directory "$REPO_ROOT" \
     --env-file "$CONFIG_FILE" "${site_file[@]}" --file "$COMPOSE_FILE" "${audit_file[@]}" "${ca_file[@]}" "$@" || result=$?
@@ -324,7 +324,7 @@ wizard() {
   local old_user="" old_hash="" gateway_ip gateway_port interface hostname port lan netbird username
   local password="" password_confirm="" password_hash="" rotate_password=true rotate_cert=true answer
   local gateway_env="$REPO_ROOT/app-gateway/gateway.env" caddyfile="$PRIVATE_DIR/Caddyfile" backup=""
-  local uid gid local_ca=false
+  local uid gid local_ca=false tunnel_interface=wt0
   if local_ca_enabled; then
     check_local_ca
     local_ca=true
@@ -369,6 +369,10 @@ wizard() {
   [[ -n "$gateway_port" ]] || gateway_port="$(config_value "$gateway_env" APP_GATEWAY_LISTEN_PORT)"
   interface="$(config_value "$CONFIG_FILE" GATEWAY_INTERFACE)"
   [[ -n "$interface" ]] || interface=wt0
+  if [[ -f "$CONFIG_FILE" && "$(grep -Ec '^[[:space:]]*NETBIRD_INTERFACE[[:space:]]*=' "$CONFIG_FILE" || true)" != 0 ]]; then
+    tunnel_interface="$(config_value "$CONFIG_FILE" NETBIRD_INTERFACE)"
+    [[ "$tunnel_interface" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "Invalid, empty, or duplicate NETBIRD_INTERFACE"
+  fi
   old_site="$(awk '/^[[:space:]]*https:\/\// {gsub(/^[[:space:]]*https:\/\//, ""); split($1,a,":"); if (a[2] ~ /^[0-9]+$/) {h=a[1]; p=a[2]; n++}} END {if(n==1) print h, p}' "$caddyfile" 2>/dev/null || true)"
   read -r old_host old_port <<< "$old_site"
   old_bind="$(awk '$1 == "bind" && NF == 3 {a=$2; b=$3; n++} END {if(n==1) print a,b}' "$caddyfile" 2>/dev/null || true)"
@@ -477,6 +481,7 @@ wizard() {
   [[ "$local_ca" == true ]] || chmod 600 "$WIZARD_STAGE/tls/key.pem"
   printf 'DASHBOARD_UID=%s\nDASHBOARD_GID=%s\nGATEWAY_LISTEN_IP=%s\nGATEWAY_LISTEN_PORT=%s\nGATEWAY_INTERFACE=%s\n' \
     "$uid" "$gid" "$gateway_ip" "$gateway_port" "$interface" > "$WIZARD_STAGE/dashboard.env"
+  printf 'NETBIRD_INTERFACE=%s\n' "$tunnel_interface" >> "$WIZARD_STAGE/dashboard.env"
   [[ "$local_ca" == false ]] || printf 'DASHBOARD_TLS_MODE=internal\n' >> "$WIZARD_STAGE/dashboard.env"
   {
     printf '{\n\tadmin off\n'

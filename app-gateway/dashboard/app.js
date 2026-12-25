@@ -42,7 +42,7 @@ function rate(value) {
   return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
 }
 
-function draw(id, history, series) {
+function draw(id, history, series, format = rate) {
   const canvas = byId(id);
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -53,7 +53,7 @@ function draw(id, history, series) {
   ctx.scale(ratio, ratio);
   const values = history.flatMap(sample => series.map(item => sample[item.key])).filter(Number.isFinite);
   const max = Math.max(1, ...values);
-  const left = 55, right = 10, top = 12, bottom = 25;
+  const left = 80, right = 10, top = 12, bottom = 25;
   ctx.font = "12px Calibri, sans-serif";
   ctx.textAlign = "right";
   const colors = getComputedStyle(document.documentElement);
@@ -62,30 +62,53 @@ function draw(id, history, series) {
   for (let i = 0; i <= 4; i++) {
     const y = top + (height - top - bottom) * i / 4;
     ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width - right, y); ctx.stroke();
-    ctx.fillText(series.length === 1 ? (max * (1 - i / 4)).toFixed(0) : rate(max * (1 - i / 4)), left - 6, y + 4);
+    ctx.fillText(format(max * (1 - i / 4)), left - 6, y + 4);
   }
+  const firstTime = history[0]?.time;
+  const lastTime = history.at(-1)?.time;
+  ctx.setLineDash([]);
+  ctx.textAlign = "left";
+  if (Number.isFinite(firstTime)) ctx.fillText(new Date(firstTime * 1000).toLocaleTimeString(), left, height - 4);
+  ctx.textAlign = "right";
+  if (Number.isFinite(lastTime)) ctx.fillText(new Date(lastTime * 1000).toLocaleTimeString(), width - right, height - 4);
   for (const item of series) {
     ctx.beginPath(); ctx.strokeStyle = item.color; ctx.lineWidth = 2;
+    ctx.setLineDash(item.dashed ? [6, 4] : []);
     let active = false;
     history.forEach((sample, index) => {
       const value = sample[item.key];
       if (!Number.isFinite(value)) { active = false; return; }
-      const x = left + (width - left - right) * index / Math.max(1, history.length - 1);
+      const fraction = lastTime > firstTime ? (sample.time - firstTime) / (lastTime - firstTime)
+        : index / Math.max(1, history.length - 1);
+      const x = left + (width - left - right) * fraction;
       const y = top + (height - top - bottom) * (1 - value / max);
       if (active) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       active = true;
     });
     ctx.stroke();
   }
+  ctx.setLineDash([]);
 }
 
 function drawCharts(data) {
   const colors = getComputedStyle(document.documentElement);
   const rx = colors.getPropertyValue("--chart-rx").trim();
   const tx = colors.getPropertyValue("--chart-tx").trim();
-  draw("connections-chart", data.history, [{key: "connections", color: rx}]);
-  draw("traffic-chart", data.history, [{key: "rx_bytes_per_second", color: rx}, {key: "tx_bytes_per_second", color: tx}]);
+  const upload = colors.getPropertyValue("--chart-upload").trim();
+  const download = colors.getPropertyValue("--chart-download").trim();
+  const gateway = [{key: "gateway_upload_bytes_per_second", color: upload},
+    {key: "gateway_download_bytes_per_second", color: download}];
+  const overlay = byId("gateway-overlay").checked;
+  draw("connections-chart", data.history, [{key: "connections", color: rx}], value => value.toFixed(0));
+  draw("traffic-chart", data.history, [{key: "rx_bytes_per_second", color: rx}, {key: "tx_bytes_per_second", color: tx},
+    ...(overlay ? gateway.map(item => ({...item, dashed: true})) : [])]);
+  draw("gateway-chart", data.history, gateway);
+  draw("netbird-chart", data.history, [{key: "netbird_rx_bytes_per_second", color: rx},
+    {key: "netbird_tx_bytes_per_second", color: tx}]);
+  byId("overlay-legend").hidden = !overlay;
 }
+
+byId("gateway-overlay").addEventListener("change", () => { if (current) drawCharts(current); });
 
 function render(data) {
   current = data;
@@ -103,6 +126,24 @@ function render(data) {
   byId("connections").textContent = stale ? "—" : sample.connections ?? "—";
   byId("rx").textContent = stale ? "—" : rate(sample.rx_bytes_per_second);
   byId("tx").textContent = stale ? "—" : rate(sample.tx_bytes_per_second);
+  byId("gateway-upload").textContent = stale ? "—" : rate(sample.gateway_upload_bytes_per_second);
+  byId("gateway-download").textContent = stale ? "—" : rate(sample.gateway_download_bytes_per_second);
+  for (const direction of ["upload", "download"]) {
+    const total = sample[`gateway_${direction}_bytes`];
+    byId(`gateway-${direction}-total`).textContent = stale ? "Total unavailable"
+      : `Since gateway start: ${rate(total).replace("/s", "")}`;
+  }
+  byId("gateway-cpu").textContent = stale || !Number.isFinite(sample.gateway_cpu_percent)
+    ? "—" : `${sample.gateway_cpu_percent.toFixed(1)}%`;
+  byId("gateway-throttled").textContent = stale || !Number.isFinite(sample.gateway_throttled_seconds_per_second)
+    ? "—" : `${sample.gateway_throttled_seconds_per_second.toFixed(3)} s/s`;
+  byId("throttled-periods").textContent = `Throttled periods in snapshot interval: ${stale ? "—" : sample.gateway_throttled_periods ?? "—"}`;
+  byId("gateway-status").textContent = [stale ? "Metrics stale" : sample.gateway_status,
+    ...(sample.gateway_errors || [])].join(" · ");
+  byId("netbird-status").textContent = [`All traffic on ${data.netbird_interface || "unconfigured tunnel interface"}`,
+    `RX ${stale ? "—" : rate(sample.netbird_rx_bytes_per_second)}`,
+    `TX ${stale ? "—" : rate(sample.netbird_tx_bytes_per_second)}`,
+    ...(sample.netbird_errors || [])].join(" · ");
   byId("interface-label").textContent = `All traffic on ${data.interface} · not gateway-only`;
   byId("updated").textContent = `Last sample: ${new Date(sample.time * 1000).toLocaleTimeString()}${stale ? " (stale)" : ""}`;
   const errors = [...sample.errors];
@@ -125,7 +166,10 @@ async function refresh() {
     byId("health").className = "value unknown";
     byId("site-label").textContent = "Site unavailable";
     byId("updated").textContent = "Update failed";
-    for (const id of ["connections", "rx", "tx"]) byId(id).textContent = "—";
+    for (const id of ["connections", "rx", "tx", "gateway-upload", "gateway-download",
+      "gateway-cpu", "gateway-throttled"]) byId(id).textContent = "—";
+    for (const id of ["gateway-upload-total", "gateway-download-total", "throttled-periods",
+      "gateway-status", "netbird-status"]) byId(id).textContent = "Metrics unavailable";
   }
 }
 

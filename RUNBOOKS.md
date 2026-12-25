@@ -741,7 +741,34 @@ There is no automatic firewall management or login rate limiting. Restrict acces
 at the network/firewall layer, use a strong unique password, and rotate it if exposed. HTTP Basic credentials are
 reused by browsers for the session; close the browser on shared devices. The dashboard collects 5-second samples
 with at most 30 minutes retained in memory; history disappears when it restarts. It does not reveal per-application
-requests or gateway-only throughput, and it is not a replacement for existing service monitoring.
+requests and is not a replacement for existing service monitoring.
+
+#### Gateway throughput and bottleneck observations
+
+Interface RX/TX graphs are retained. Separate gateway-only upload/download and NetBird tunnel-interface graphs
+use the same time axis; their vertical scales are independent. Select **Overlay gateway rates** to compare
+dashed gateway traces with interface RX/TX on the same scale. Gateway metrics require the optional connection
+logging setup below. Rebuild/redeploy the gateway and collector, then redeploy the dashboard after updating this
+code; an old gateway image reports no throughput snapshots. Schedule the gateway interruption explicitly.
+
+Gateway counters include active approved TLS streams, including handshake bytes, measured once at the
+client-facing socket: upload is client → AWS, download is AWS → client. They exclude rejected streams and
+NetBird overhead, and do not represent decrypted HTTP payload or per-app requests. Cumulative snapshots recover
+from lost datagrams; client-facing bytes do not guarantee successful upstream delivery. Rates use the producer's
+elapsed time. Caddy restart resets totals and rate baselines.
+Missing, stale, and reset sources produce unavailable rates/gaps rather than false zeroes.
+
+Set `NETBIRD_INTERFACE` in `app-gateway/dashboard.env` if the tunnel interface is not `wt0`; redeploy the dashboard
+to apply it. This is independent of `GATEWAY_INTERFACE`. Both interface graphs include unrelated traffic; if both
+settings are `wt0`, the interface graphs intentionally match. Interface RX/TX can include both proxy legs and is
+not expected to equal gateway upload/download.
+
+Gateway-container CPU usage and throttling come from Caddy's own cgroup v2 `cpu.stat`, without a Docker socket
+or added host mounts/capabilities. CPU 100% is one core, not percent of the configured quota. Throttling is summed
+CPU seconds per elapsed second (it can exceed 1 with multiple CPUs), plus throttled periods in the snapshot
+interval. Unsupported/missing cgroup counters are explicitly unavailable. Sustained throttling can suggest a
+CPU quota constraint; tunnel saturation or throughput differences are clues, not proof of a NetBird or Caddy
+bottleneck. Check client/upstream health, RTT, retransmissions, and other workloads separately.
 
 Offline tests: `python3 -m unittest discover -s tests -p test_gateway_dashboard.py -v`. An optional integration
 test starts a temporary Compose project bound only to a dynamically selected loopback port and builds a temporary

@@ -69,7 +69,7 @@ def parse_interface(text, interface):
 
 
 class Sampler:
-    def __init__(self, address, port, interface, proc=Path("/proc/net"), site_code=""):
+    def __init__(self, address, port, interface, proc=Path("/proc/net"), site_code="", netbird_interface=""):
         self.address = str(ipaddress.IPv4Address(address))
         self.port = int(port)
         if not 1 <= self.port <= 65535:
@@ -79,10 +79,15 @@ class Sampler:
         if site_code and not re.fullmatch(r"[A-Z][A-Z0-9_-]{1,15}", site_code):
             raise ValueError("Invalid dashboard site code")
         self.interface = interface
+        if netbird_interface and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", netbird_interface):
+            raise ValueError("Invalid NetBird interface name")
+        self.netbird_interface = netbird_interface
         self.site_code = site_code
         self.proc = proc
         self.history = deque(maxlen=HISTORY_LIMIT)
         self.previous = None
+        self.previous_netbird = None
+        self.previous_gateway = None
         self.lock = threading.Lock()
 
     def sample(self):
@@ -91,6 +96,13 @@ class Sampler:
         result = {
             "time": now, "listening": None, "connections": None,
             "rx_bytes_per_second": None, "tx_bytes_per_second": None, "errors": [],
+            "gateway_upload_bytes_per_second": None, "gateway_download_bytes_per_second": None,
+            "gateway_upload_bytes": None, "gateway_download_bytes": None,
+            "gateway_active_connections": None, "gateway_cpu_percent": None,
+            "gateway_throttled_seconds_per_second": None, "gateway_throttled_periods": None,
+            "gateway_status": "Connection logging disabled; enable it for gateway metrics.",
+            "gateway_errors": [], "netbird_errors": [],
+            "netbird_rx_bytes_per_second": None, "netbird_tx_bytes_per_second": None,
         }
         try:
             result["listening"], result["connections"] = parse_connections(
@@ -112,9 +124,67 @@ class Sampler:
         except (OSError, ValueError) as exc:
             self.previous = None
             result["errors"].append(f"Interface throughput unavailable: {exc}")
+        if self.netbird_interface:
+            try:
+                rx, tx = parse_interface((self.proc / "dev").read_text(), self.netbird_interface)
+                if self.previous_netbird is not None:
+                    previous_time, previous_rx, previous_tx = self.previous_netbird
+                    elapsed = monotonic - previous_time
+                    if elapsed > 0 and rx >= previous_rx and tx >= previous_tx:
+                        result["netbird_rx_bytes_per_second"] = (rx - previous_rx) / elapsed
+                        result["netbird_tx_bytes_per_second"] = (tx - previous_tx) / elapsed
+                    else:
+                        result["netbird_errors"].append("NetBird interface counters reset; waiting for another sample")
+                self.previous_netbird = (monotonic, rx, tx)
+            except (OSError, ValueError) as exc:
+                self.previous_netbird = None
+                result["netbird_errors"].append(f"NetBird interface throughput unavailable: {exc}")
+        if AUDIT_ENABLED:
+            self.sample_gateway(result, now)
         with self.lock:
             self.history.append(result)
         return result
+
+    def sample_gateway(self, result, now):
+        try:
+            item = gateway_metrics(AUDIT_DIR, now)
+            result["gateway_upload_bytes"] = item["upload_bytes"]
+            result["gateway_download_bytes"] = item["download_bytes"]
+            result["gateway_active_connections"] = item["active_connections"]
+            if item.get("cpu") is None:
+                result["gateway_errors"].append(f"Gateway CPU metrics unavailable: {item.get('cpu_error') or 'requires cgroup v2 CPU counters'}")
+            previous = self.previous_gateway
+            result["gateway_status"] = "Waiting for another gateway snapshot"
+            if previous is not None and previous["instance"] == item["instance"]:
+                elapsed = item["uptime_seconds"] - previous["uptime_seconds"]
+                if elapsed == 0:
+                    result["gateway_status"] = "Waiting for a new gateway snapshot"
+                    return
+                if elapsed > 0 and all(item[key] >= previous[key] for key in ("upload_bytes", "download_bytes")):
+                    result["gateway_status"] = "Approved TLS streams · active connections included"
+                    for direction in ("upload", "download"):
+                        result[f"gateway_{direction}_bytes_per_second"] = (
+                            item[f"{direction}_bytes"] - previous[f"{direction}_bytes"]
+                        ) / elapsed
+                    cpu, old_cpu = item.get("cpu"), previous.get("cpu")
+                    if cpu is not None and old_cpu is not None:
+                        if all(cpu[key] >= old_cpu[key] for key in ("usage_usec", "throttled_usec", "nr_throttled")):
+                            result["gateway_cpu_percent"] = (cpu["usage_usec"] - old_cpu["usage_usec"]) / elapsed / 10000
+                            result["gateway_throttled_seconds_per_second"] = (
+                                cpu["throttled_usec"] - old_cpu["throttled_usec"]
+                            ) / elapsed / 1e6
+                            result["gateway_throttled_periods"] = cpu["nr_throttled"] - old_cpu["nr_throttled"]
+                        else:
+                            result["gateway_errors"].append("Gateway CPU counters reset")
+                else:
+                    result["gateway_errors"].append("Gateway counters reset; waiting for another snapshot")
+            elif previous is not None:
+                result["gateway_errors"].append("Gateway restarted; waiting for another snapshot")
+            self.previous_gateway = item
+        except (OSError, ValueError, UnicodeError) as exc:
+            self.previous_gateway = None
+            result["gateway_status"] = "Gateway metrics unavailable"
+            result["gateway_errors"].append(f"Gateway throughput unavailable: {exc}")
 
     def snapshot(self):
         with self.lock:
@@ -122,6 +192,8 @@ class Sampler:
         return {
             "listener": f"{self.address}:{self.port}",
             "interface": self.interface,
+            "netbird_interface": self.netbird_interface or None,
+            "gateway_metrics_enabled": AUDIT_ENABLED,
             "site_code": self.site_code or None,
             "interval_seconds": INTERVAL,
             "history": history,
@@ -139,6 +211,38 @@ def audit_file(path):
         os.close(fd)
         raise ValueError("Audit file is not a regular file")
     return os.fdopen(fd, "rb")
+
+
+def gateway_metrics(directory, now):
+    with audit_file(directory / "status.json") as file:
+        raw = file.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Gateway status is too large")
+    status = json.loads(raw)
+    if not isinstance(status, dict):
+        raise ValueError("Invalid gateway status")
+    item = status.get("gateway_metrics")
+    if not isinstance(item, dict):
+        raise ValueError("No gateway snapshots; rebuild the gateway with throughput instrumentation")
+    for timestamp in (status.get("updated"), item.get("received"), item.get("time")):
+        if type(timestamp) not in (float, int) or not 0 <= now - timestamp <= 20:
+            raise ValueError("Gateway snapshot is stale or has an invalid timestamp")
+    if not isinstance(item.get("instance"), str) or not item["instance"] or item["instance"] != status.get("producer_instance"):
+        raise ValueError("Invalid gateway producer instance")
+    for key in ("upload_bytes", "download_bytes", "active_connections"):
+        if type(item.get(key)) is not int or not 0 <= item[key] <= 2**64 - 1:
+            raise ValueError(f"Invalid gateway counter: {key}")
+    uptime = item.get("uptime_seconds")
+    if type(uptime) not in (float, int) or not 0 < uptime < math.inf:
+        raise ValueError("Invalid gateway uptime")
+    cpu = item.get("cpu")
+    if cpu is not None:
+        if not isinstance(cpu, dict) or any(
+            type(cpu.get(key)) is not int or not 0 <= cpu[key] <= 2**64 - 1
+            for key in ("usage_usec", "throttled_usec", "nr_throttled")
+        ):
+            raise ValueError("Invalid gateway CPU counters")
+    return item
 
 
 def audit_events(directory, before=None):
@@ -387,6 +491,7 @@ def main():
     sampler = Sampler(
         os.environ["GATEWAY_LISTEN_IP"], os.environ["GATEWAY_LISTEN_PORT"], os.environ["GATEWAY_INTERFACE"],
         site_code=os.environ.get("DASHBOARD_SITE_CODE", ""),
+        netbird_interface=os.environ.get("NETBIRD_INTERFACE", "wt0"),
     )
     prepare_socket(SOCKET_PATH)
     os.umask(0o077)
