@@ -67,12 +67,17 @@ The Caddy ingress and internal applications run as custom Docker Compose stacks.
 internal AI Gateway to reach external AI provider APIs. In Triad, central LibreNMS, NetBox, and GLPI are part of a
 custom Docker Compose stack.
 
-![Edge node architecture: site LAN, gateway, monitoring, and management connections to AWS VPCs via NetBird](img/edge-node-architecture.svg)
+![Edge node architecture: gateway throughput and CPU observations, interface and NetBird metrics, and application and management connections to AWS VPCs](img/edge-node-architecture.svg)
 
 [Open or download the reusable SVG](img/edge-node-architecture.svg).
 
-The gateway and dashboard use separate Compose projects. The dashboard observes host socket and interface
-counters, not per-application HTTP traffic. The optional `local-stack` Compose profile can also run a local
+The gateway and dashboard use separate Compose projects. The dashboard observes host sockets and interface /
+NetBird RX/TX counters. With connection logging enabled, the gateway also sends cumulative approved TLS
+upload/download counters and gateway-container CPU/throttling observations to the audit collector; the dashboard
+reads its logs and metric status read-only. Interface graphs remain alongside gateway-only graphs and an optional
+overlay. Gateway counters include active streams and count each direction once, excluding rejected traffic and
+tunnel overhead; CPU observations require cgroup v2. These are not per-application HTTP measurements or proof
+of a bottleneck's cause. The optional `local-stack` Compose profile can also run a local
 LibreNMS instance, dispatcher, MariaDB, and Redis; it is not shown as a running service in the diagram.
 Connectivity depends on approved DNS, firewall rules, NetBird routes and policies, and application authorization.
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2160" height="1500" viewBox="0 0 2160 1500" role="img" aria-labelledby="title description">
   <title id="title">BloomingEdge node architecture</title>
-  <desc id="description">Conceptual architecture for a physical BloomingEdge node on-premises at Lombard or Louisville. The Application Gateway Dashboard reads host network metrics and, optionally, connection logs collected from the gateway. NetBird connects the node to two distinct AWS VPCs: Internal-Apps, with custom Docker Compose stacks for Caddy ingress and applications, including an AI Gateway that connects internal applications to external AI provider APIs; and Triad, with central LibreNMS, NetBox, and GLPI in a custom Docker Compose stack. Administrators access host management through the LAN IP or the NetBird IP. Components depend on deployment; this is not a live inventory.</desc>
+  <desc id="description">Conceptual architecture for a physical BloomingEdge node on-premises at Lombard or Louisville. The Application Gateway Dashboard reads host socket, interface RX/TX, and NetBird tunnel-interface metrics. When connection logging is enabled, Caddy sends connection events and cumulative approved TLS upload/download snapshots, including active streams, plus gateway-container cgroup v2 CPU and throttling counters over Unix datagrams to the audit collector. The dashboard reads stored logs and metric status read-only, retains interface graphs, and offers a dashed gateway overlay. Gateway bytes are counted once per direction at the client-facing socket; rejected streams and tunnel overhead are excluded. NetBird connects the node to two distinct AWS VPCs: Internal-Apps, with custom Docker Compose stacks for Caddy ingress and applications, including an AI Gateway that connects internal applications to external AI provider APIs; and Triad, with central LibreNMS, NetBox, and GLPI in a custom Docker Compose stack. Administrators access host management through the LAN IP or the NetBird IP. Components depend on deployment; this is not a live inventory.</desc>
   <metadata>
     Blooming Color flower: bcl-branding-assets/cctv/flower-color-100pct.svg.
     AWS Cloud logo: AWS Architecture Icons, July 2026.
@@ -123,13 +123,15 @@
   <text x="383" y="481" class="section" style="font-size:12px">CUSTOM DOCKER COMPOSE STACK</text>
   <rect x="378" y="488" width="316" height="108" rx="12" class="card"/>
   <rect x="378" y="488" width="5" height="108" rx="2.5" fill="#d50057"/>
-  <text x="399" y="521" class="cardtitle">App Gateway Dashboard</text>
-  <text x="399" y="549" class="cardbody">Caddy HTTPS and local login</text>
-  <text x="399" y="571" class="cardbody">Lombard: HTTPS TCP 19443</text>
+  <text x="399" y="512" class="cardtitle">App Gateway Dashboard</text>
+  <text x="399" y="536" class="cardbody">Caddy HTTPS and local login</text>
+  <text x="399" y="558" class="cardbody">Interface + gateway graphs / overlay</text>
+  <text x="399" y="580" class="cardbody">Lombard: HTTPS TCP 19443</text>
   <rect x="769" y="488" width="340" height="108" rx="12" class="card"/>
-  <text x="789" y="521" class="cardtitle">Metrics backend</text>
-  <text x="789" y="549" class="cardbody">Read-only host socket and</text>
-  <text x="789" y="571" class="cardbody">interface counter observations</text>
+  <text x="789" y="512" class="cardtitle">Metrics backend · read-only</text>
+  <text x="789" y="536" class="cardbody">Listener · interface / NetBird RX/TX</text>
+  <text x="789" y="558" class="cardbody">Gateway upload / download + logs</text>
+  <text x="789" y="580" class="cardbody">Gateway CPU / throttling · 5s samples</text>
   <path d="M 310 542 H 376" class="path"/>
   <path d="M 695 542 H 767" class="path"/>
   <rect x="699" y="495" width="64" height="40" rx="6" fill="#fff" stroke="#ded5d9"/>
@@ -137,15 +139,17 @@
   <text x="731" y="527" text-anchor="middle" class="flow">socket</text>
   <rect x="400" y="638" width="300" height="57" rx="10" class="card"/>
   <text x="416" y="660" class="cardtitle" style="font-size:16px">Host network data</text>
-  <text x="416" y="682" class="small">Sockets · interface counters</text>
+  <text x="416" y="682" class="small">Sockets · interface / NetBird RX/TX</text>
   <rect x="810" y="638" width="299" height="57" rx="10" class="card"/>
-  <text x="826" y="660" class="cardtitle" style="font-size:16px">Connection log collector</text>
-  <text x="826" y="682" class="small">Optional · Unix datagrams</text>
+  <text x="826" y="657" class="cardtitle" style="font-size:16px">Audit collector · optional</text>
+  <text x="826" y="674" class="small" style="font-size:13px">Connection logs + cumulative metric status</text>
+  <text x="826" y="690" class="small" style="font-size:13px">Gateway Compose project · Unix datagrams</text>
   <path d="M 700 665 H 735 V 615 H 860 V 598" class="path"/>
   <path d="M 793 407 H 1121 V 665 H 1111" class="optional-path"/>
-  <text x="840" y="396" class="flow">Optional connection events</text>
+  <text x="810" y="396" class="flow">Events + approved TLS byte counters</text>
+  <text x="810" y="439" class="flow">Gateway cgroup v2 CPU / throttling</text>
   <path d="M 1050 637 V 598" class="optional-path"/>
-  <text x="920" y="625" class="flow">Read-only logs</text>
+  <text x="865" y="625" class="flow">Read-only logs + metric status</text>
 
   <!-- Distributed polling -->
   <g transform="translate(0 100)">
@@ -199,7 +203,7 @@
 
   <rect x="48" y="1285" width="2064" height="151" rx="16" fill="#fff" stroke="#ded5d9" stroke-width="1.5"/>
   <text x="74" y="1321" class="section">READING THE DIAGRAM</text>
-  <text x="74" y="1354" class="foot">Components are deployed roles, not a live inventory. Dashed paths: optional connection logging (off by default).</text>
-  <text x="74" y="1382" class="foot">The gateway and dashboard use separate custom Compose projects. Interface traffic is not gateway-only; listener status is not end-to-end health.</text>
-  <text x="74" y="1410" class="foot">DNS, firewall rules, NetBird routes and policies, client trust, and application authorization remain separate requirements.</text>
+  <text x="74" y="1354" class="foot">Separate gateway / dashboard Compose projects. Dashed paths: opt-in audit logs + metrics. No dashboard Docker socket; not a live inventory.</text>
+  <text x="74" y="1382" class="foot">Gateway bytes: approved active TLS streams, counted once per direction; no rejected streams or tunnel overhead. Interface / NetBird traffic includes other workloads.</text>
+  <text x="74" y="1410" class="foot">CPU requires cgroup v2. Metrics suggest, not prove, bottlenecks. DNS, firewall, NetBird policy, client trust, and app authorization remain separate requirements.</text>
 </svg>
