@@ -568,10 +568,11 @@ Run the CLI as the dedicated non-root dashboard owner, choose **Gateway Monitori
    `app-gateway/dashboard-private/backup.*`, and then builds and recreates the two dashboard containers. If logging
    was selected, it also preflights, configures, builds, validates, and deploys the gateway and collector first.
 
-On dashboard deployment, the CLI reads `APP_GATEWAY_SITE_CODE` from `app-gateway/gateway.env` and passes only
-that value to the metrics container. The header identifies `LOM` as Lombard and `LOU` as Louisville; other valid
-codes appear as codes. A missing, invalid, or duplicate site code produces a warning and **Site unavailable**.
-Redeploy the dashboard after changing the gateway site code. Start or restart alone does not refresh it.
+On dashboard deployment, the CLI reads `APP_GATEWAY_SITE_CODE` and non-sensitive desired gateway settings from
+`app-gateway/gateway.env` and passes them to the metrics container without mounting the file. The header identifies
+`LOM` as Lombard and `LOU` as Louisville; other valid codes appear as codes. A missing, invalid, or duplicate site
+code produces a warning and **Site unavailable**. Redeploy the dashboard after changing these gateway settings;
+start or restart alone does not refresh them.
 
 For the default self-signed certificate, the wizard prints its SHA-256 fingerprint and path. Securely distribute **only** `cert.pem` to
 authorized clients, verify its fingerprint through an independent channel, and install it in the appropriate
@@ -746,9 +747,10 @@ recreate them. All dashboard actions target the independent `edge-app-gateway-da
 
 There is no automatic firewall management or login rate limiting. Restrict access to approved management clients
 at the network/firewall layer, use a strong unique password, and rotate it if exposed. HTTP Basic credentials are
-reused by browsers for the session; close the browser on shared devices. The dashboard collects 5-second samples
-with at most 30 minutes retained in memory; history disappears when it restarts. It does not reveal per-application
-requests and is not a replacement for existing service monitoring.
+reused by browsers for the session; close the browser on shared devices. The dashboard collects 5-second metric
+samples with at most 30 minutes retained in memory; those samples disappear when it restarts. Health changes,
+alerts, and optional connection events are stored separately and survive dashboard restarts. It does not reveal
+per-application requests and is not a replacement for existing service monitoring.
 
 #### Gateway throughput and bottleneck observations
 
@@ -786,11 +788,11 @@ python3 -m unittest discover -s tests -p test_gateway_dashboard_integration.py -
 ```
 
 The CLI's mocked Docker and menu regression test is `bash tests/test-app-gateway-dashboard-ops.sh`.
-The GUI opens on **Overview** (metrics/graphs), with separate **App Health**, **Connections**, and **Deployment**
-tabs. The header, site badge, theme control, and global metric errors are shared across tabs. Background polling
-continues while panels are hidden; switching does not clear connection filters or pagination. Left/Right arrows
-wrap between tabs, Home/End select the first/last tab, and Tab enters the active panel. Charts redraw when returning
-to Overview; the sticky tab bar wraps on small screens.
+The GUI opens on **Overview** (metrics/graphs), with separate **App Health**, **Alerts**, **Connections**, and
+**Deployment** tabs. The header, site badge, theme control, and global metric errors are shared across tabs.
+Background polling continues while panels are hidden; switching does not clear connection filters or pagination.
+Left/Right arrows wrap between tabs, Home/End select the first/last tab, and Tab enters the active panel. Charts
+redraw when returning to Overview; the sticky tab bar wraps on small screens.
 Deployment workflows, including **10) Update gateway + dashboard**, finish with a brief dashboard container
 `name: status` listing filtered to the dashboard Compose project. Use **1) Status** for the detailed Compose listing.
 
@@ -849,7 +851,8 @@ An outage already confirmed when this feature is first deployed is recorded as u
 failures must be confirmed again, so a continuing outage can produce a new alert after an interruption.
 
 Within **Alerts**, **Active alerts** includes ongoing failures and every unacknowledged alert, even after recovery
-or interruption. **Alert history** includes all recovered and interrupted alerts, both acknowledged and
+or interruption. Its queue is paginated at 25 rows per page; **Latest** returns to the newest alerts.
+**Alert history** includes all recovered and interrupted alerts, both acknowledged and
 unacknowledged; an unacknowledged history item therefore appears in both views and can be acknowledged in either.
 History can be filtered by application, condition, acknowledgment, and first-failure date/time (local time,
 through-time inclusive to the selected second). Choose 25, 50, or 100 rows per page; **Latest** returns to the
@@ -943,7 +946,8 @@ Choose **10) Update gateway + dashboard**. This action also applies repository u
 It checks the dashboard identity, asks for confirmation,
 preflights the gateway, saves a gateway configuration backup if settings change, builds the gateway and collector,
 validates the gateway, and redeploys the gateway and dashboard. It does not change firewall, DNS, or NetBird settings.
-Gateway connections are interrupted and dashboard history is reset. A failure stops subsequent steps but does not
+Gateway connections are interrupted and in-memory metric history is reset. Persisted health changes, alerts, and
+connection events remain subject to their retention policies. A failure stops subsequent steps but does not
 automatically roll back earlier changes; review the reported backups and service state.
 
 The interactive dashboard deploy/redeploy wizard also offers to enable logging, including when keeping existing

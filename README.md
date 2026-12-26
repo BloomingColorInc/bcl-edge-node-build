@@ -12,7 +12,7 @@ Operational quick procedures are also maintained in [RUNBOOKS.md](RUNBOOKS.md).
 
 ![BloomingEdge Network](img/BloomingEdge_Network.png)
 
-Version: 0.9 (beta)
+Guide version: 0.9 (beta)
 Target Hardware: HP EliteDesk 800 G4 SFF (or equivalent)
 Target OS: Ubuntu Server 24.04 LTS
 Purpose: Site Edge Infrastructure (Intersite Connectivity, Remote Access, Network Device Monitoring)
@@ -67,7 +67,7 @@ The Caddy ingress and internal applications run as custom Docker Compose stacks.
 internal AI Gateway to reach external AI provider APIs. In Triad, central LibreNMS, NetBox, and GLPI are part of a
 custom Docker Compose stack.
 
-![Edge node architecture: gateway throughput and CPU observations, interface and NetBird metrics, and application and management connections to AWS VPCs](img/edge-node-architecture.svg)
+![Edge node architecture: optional gateway, dashboard and alerts, monitoring, and management connections to AWS VPCs](img/edge-node-architecture.svg)
 
 [Open or download the reusable SVG](img/edge-node-architecture.svg).
 
@@ -269,20 +269,10 @@ bash scripts/edge-node-ops.sh
 
 Use option `1) Run Bootstrap Wizard` for normal provisioning. Use option `6) Run Bootstrap in Repair Mode` when you need to re-apply desktop, XRDP, NetBird, or Portainer-related configuration.
 
-The menu is the preferred path because it gives you a guided bootstrap workflow, shows live node state before and after provisioning, and provides a built-in quick health check once bootstrap completes.
-By default, menu actions clear the screen and display an action-specific header before prompts or output.
-
-Before bootstrap, the menu provides environment and node-state context so you can verify you are on the expected host:
-
-![BloomingEdge CLI Menu before bootstrap](img/BloomingEdge-CLI-Menu1_Screenshot%20From%202026-06-16%2012-37-23.png)
-
-After bootstrap, the same menu shows populated service state for the node:
-
-![BloomingEdge CLI Menu after bootstrap](img/BloomingEdge-CLI-Menu2_Screenshot%20From%202026-06-16%2013-37-10.png)
-
-The quick health check gives a concise post-bootstrap validation view for services, containers, and NetBird state:
-
-![BloomingEdge CLI Menu health check](img/BloomingEdge-CLI-Menu3_Screenshot%20From%202026-06-16%2013-37-50.png)
+The menu is the preferred path because it gives you a guided bootstrap workflow, shows node state, and provides
+**5) Quick Health Check** for services, containers, and NetBird. It also includes poller, Portainer, NetBird,
+diagnostics, repository update, gateway, and dashboard actions. By default, actions clear the screen and display
+an action-specific header before prompts or output.
 
 ## Secondary: Direct Bootstrap Command
 
@@ -552,6 +542,9 @@ authentication and authorization are still required.
 [Open or download the clientless access to internal cloud apps infographic](img/clientless-access-infographic.svg). Application names are
 illustrative; access depends on the configured gateway allowlist and application authorization.
 
+[View the private, clientless access example brochure](img/internal-apps-gateway-brochure.svg), including the edge node
+as a NetBird Routing Peer.
+
 The service is isolated in the `edge-app-gateway` Compose project and is disabled until explicitly configured and
 deployed. It uses host networking so its connection to AWS follows the host's existing NetBird route. It binds only
 to the configured site LAN address and TCP port; deployment does not publish ports, configure host routes, or manage
@@ -678,9 +671,11 @@ hostnames, and route outcomes with filters and indexed pagination in the authent
 gateway and dashboard redeployment; see the [connection logging runbook](RUNBOOKS.md#optional-connection-logging).
 Validate the new integration on an approved isolated host before production use.
 
-Samples are taken every five seconds and kept in memory for up to 30 minutes. Connection counts match the configured
-local IPv4 address and port; interface traffic includes other workloads. Listener status does not prove process
-identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP requests.
+Metric samples are taken every five seconds and kept in memory for up to 30 minutes; they reset when the dashboard
+restarts. Health changes, alerts, and optional connection events are retained separately. Connection counts match
+the configured local IPv4 address and port; interface traffic includes other workloads. Listener status does not
+prove process identity or end-to-end application health, and TLS passthrough does not expose per-application HTTP
+requests.
 Opt-in per-app reachability checks send a verified HTTPS `GET /` through the configured gateway listener every
 60 seconds, using each enabled hostname for SNI/Host. They do not follow redirects, send credentials, or test
 authenticated functionality. The default expected responses are 2xx/3xx/401/403; per-app paths and statuses can
@@ -698,8 +693,9 @@ An outage is confirmed after two consecutive failures; recovery needs one succes
 probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.
 The header and Alerts tab show confirmed probe outages; authenticated dashboard users can acknowledge them.
 Acknowledgment is shared and does not resolve an outage or change gateway configuration. The dashboard does
-not send external notifications. The Alerts tab separates active and unacknowledged alerts from a pageable,
-filterable history of recovered or interrupted alerts.
+not send external notifications. The Alerts tab separates the paginated active and unacknowledged queue (25 per page) from a pageable,
+filterable history of recovered or interrupted alerts. Unacknowledged recovered or interrupted alerts appear
+in both views. The header bell counts unacknowledged alerts and links to the active queue.
 Deployment information distinguishes desired settings captured during dashboard deployment from fresh
 gateway-reported Caddy version, build/Layer 4 revisions, uptime, and startup hostnames/upstream/resource limits.
 Running information requires an updated audit-enabled gateway; it is explicitly unavailable otherwise.
@@ -708,7 +704,8 @@ The existing interface RX/TX graphs remain available alongside gateway-only uplo
 tunnel-interface graphs. Enable connection logging and rebuild/redeploy the gateway, collector, and dashboard
 to obtain gateway counters; disabled, stale, and missing sources are explicitly labeled, not shown as zero.
 Connection event retention targets 13 calendar months but may be shorter when storage or segment limits are reached;
-the Connections tab shows event-segment usage against its cap. See the
+the Connections tab shows event-segment usage against the 8 GiB cap. The gauge excludes the SQLite index,
+backups, and other disk usage; monitor free disk separately. See the
 [connection logging runbook](RUNBOOKS.md#optional-connection-logging).
 Gateway totals include active approved TLS streams (including handshake bytes), count each direction once, and
 reset on Caddy restart. Rejected streams and tunnel overhead are excluded. An optional dashed overlay compares
@@ -718,11 +715,19 @@ CPU and throttling indicators require cgroup v2; 100% CPU means one core. These 
 bottlenecks but cannot alone attribute them to Caddy, NetBird, clients, or AWS.
 The header and footer remain visible while the dashboard content scrolls. The footer displays the dashboard
 release version; update it in `app-gateway/dashboard/index.html` for each release and rebuild/redeploy the dashboard.
-The **Overview**, **App Health**, **Connections**, and **Deployment** tabs reduce scrolling; Overview is selected
-by default. Background updates continue across tabs, and connection filters/pages are preserved while switching.
-Use Left/Right arrows, Home, and End to navigate the tabs; the tab bar wraps on small screens.
-The header identifies Lombard or Louisville from the configured gateway site code. Redeploy the dashboard after
-changing the site code; if it is unavailable or invalid, the dashboard displays **Site unavailable**.
+The dashboard opens on **Overview** and provides five tabs:
+
+* **Overview:** listener, connection, interface, gateway, and NetBird observations.
+* **App Health:** per-app probes, certificate-expiry warnings, and filterable health-change history.
+* **Alerts:** the paginated active queue and filterable alert history, with shared acknowledgment.
+* **Connections:** storage usage and filterable, paginated connection events.
+* **Deployment:** desired settings alongside fresh gateway-reported build and startup information.
+
+Background updates continue across tabs, and connection filters/pages are preserved while switching. Use
+Left/Right arrows, Home, and End to navigate the tabs; the tab bar wraps on small screens.
+The header identifies Lombard or Louisville from the configured gateway site code; other valid codes appear as
+codes. Redeploy the dashboard after changing the site code; if it is unavailable or invalid, the dashboard displays
+**Site unavailable**.
 
 Open **Gateway Monitoring Dashboard** in the main menu (item 12), or the gateway menu (item 20), for status,
 deploy/redeploy, start, stop, restart, logs, and removal. The deployment wizard prompts for the listener, interface,
@@ -742,13 +747,38 @@ the [dashboard runbook](RUNBOOKS.md#local-dashboard-ca-and-client-trust). No pub
 
 The following screenshots use **illustrative sample data**, not live gateway metrics:
 
-**Dark theme — Lombard**
+**Overview — dark theme**
 
 ![Gateway monitoring dashboard in dark theme with sample metrics](img/gateway-dashboard-dark.png)
 
-**Light theme — Louisville**
+**Overview — light theme**
 
 ![Gateway monitoring dashboard in light theme with sample metrics](img/gateway-dashboard-light.png)
+
+<details>
+<summary>More dashboard views</summary>
+
+**Application health and recent changes**
+
+![Application health probes, certificate expiry, and recent health changes](img/gateway-dashboard-health.png)
+
+**Active alerts**
+
+![Active application health alerts with acknowledgment actions](img/gateway-dashboard-active-alerts.png)
+
+**Alert history**
+
+![Alert history with filters and acknowledgment status](img/gateway-dashboard-alerts.png)
+
+**Connection events and storage**
+
+![Connection event storage gauge, filters, and event table](img/gateway-dashboard-connections.png)
+
+**Deployment information**
+
+![Desired and gateway-reported deployment information](img/gateway-dashboard-deployment.png)
+
+</details>
 
 ---
 
@@ -1107,6 +1137,7 @@ The menu provides high-level operations for:
 * NetBird peer operations (`status`, `up` with setup key, `down`, and service restart)
 * Quick node health checks for core services and containers
 * Optional Internal Apps Gateway operations (independent Compose project)
+* Optional gateway monitoring dashboard operations (separate Compose project)
 
 ---
 
