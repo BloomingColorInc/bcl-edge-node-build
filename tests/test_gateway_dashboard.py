@@ -61,6 +61,9 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(history.alerts({})["unacknowledged"], 0)
             history.update([sample(180, True)])
             self.assertEqual(history.alerts({})["alerts"], [])
+            archived = history.alerts({"view": ["history"]})["alerts"]
+            self.assertEqual((len(archived), archived[0]["status"], archived[0]["acknowledged"]),
+                             (1, "recovered", first_ack))
             history.update([sample(240, False)])
             history.update([sample(300, False)])
             new = history.alerts({})["alerts"][0]
@@ -70,6 +73,7 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(history.alerts({})["unacknowledged"], 1)
             self.assertTrue(history.acknowledge(int(new["id"])))
             self.assertEqual(dashboard.HealthHistory(path).alerts({})["alerts"], [])
+            self.assertEqual(dashboard.HealthHistory(path).alerts({"view": ["history"]})["total"], 2)
 
     def test_alert_monitoring_interruption_and_existing_failed_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -127,6 +131,72 @@ class MetricsTests(unittest.TestCase):
                 with self.subTest(query=query), self.assertRaises(ValueError):
                     history.alerts(query)
             self.assertFalse(history.acknowledge(999))
+
+    def test_alert_history_pages_filters_acknowledgment_and_retention(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            rows = [(f"app{index % 2}.test", "/", 1000 + index,
+                     ("recovered", "unknown")[(index // 2) % 2], 1100 + index, str(index),
+                     None if (index // 4) % 2 == 0 else 1200 + index) for index in range(140)]
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO alerts(hostname,path,started,status,ended,detail,acknowledged) VALUES(?,?,?,?,?,?,?)", rows)
+                db.execute("INSERT INTO alerts(hostname,path,started,status,detail) VALUES(?,?,?,'active',?)",
+                           ("active.test", "/", 2000, "active"))
+            first = history.alerts({"view": ["history"]})
+            self.assertEqual((first["total"], first["page"], first["pages"]), (140, 1, 6))
+            self.assertEqual(first["apps"], ["app0.test", "app1.test"])
+            self.assertEqual([item["detail"] for item in first["alerts"][:3]], ["139", "138", "137"])
+            second = history.alerts({"view": ["history"], "page": ["2"], "anchor": [first["anchor"]]})
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO alerts(hostname,path,started,status,ended,detail) VALUES(?,?,?,'recovered',?,?)",
+                           ("new.test", "/", 3000, 3001, "new"))
+            stable = history.alerts({"view": ["history"], "page": ["2"], "anchor": [first["anchor"]]})
+            self.assertEqual(second["alerts"], stable["alerts"])
+            self.assertEqual(stable["apps"], first["apps"])
+            self.assertEqual(history.alerts({"view": ["history"]})["total"], 141)
+            filtered = history.alerts({"view": ["history"], "page_size": ["100"], "hostname": ["app1.test"],
+                                       "status": ["unknown"], "acknowledgment": ["unacknowledged"],
+                                       "start": ["1010"], "end": ["1070"]})
+            expected = [row[5] for row in reversed(rows)
+                        if row[0] == "app1.test" and row[3] == "unknown" and row[6] is None
+                        and 1010 <= row[2] < 1070]
+            self.assertEqual([item["detail"] for item in filtered["alerts"]], expected)
+            item = filtered["alerts"][0]
+            active = history.alerts({})
+            active_ids = [entry["id"] for page in range(1, active["pages"] + 1)
+                          for entry in history.alerts({"page": [str(page)]})["alerts"]]
+            self.assertIn(item["id"], active_ids)
+            self.assertTrue(history.acknowledge(int(item["id"])))
+            selected = history.alerts({"view": ["history"], "acknowledgment": ["acknowledged"],
+                                       "hostname": [item["hostname"]], "start": [str(item["started"])],
+                                       "end": [str(item["started"] + 1)]})
+            self.assertEqual([entry["id"] for entry in selected["alerts"]], [item["id"]])
+            active = history.alerts({})
+            active_ids = [entry["id"] for page in range(1, active["pages"] + 1)
+                          for entry in history.alerts({"page": [str(page)]})["alerts"]]
+            self.assertNotIn(item["id"], active_ids)
+            self.assertEqual(history.alerts({"view": ["history"], "hostname": ["missing.test"]})["total"], 0)
+            self.assertEqual(history.alerts({"view": ["history"], "page": ["999"], "page_size": ["100"]})["page"], 2)
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("DELETE FROM alerts WHERE started < 1130")
+            expired = history.alerts({"view": ["history"], "page": ["6"], "anchor": [first["anchor"]]})
+            self.assertEqual((expired["total"], expired["page"]), (10, 1))
+
+    def test_alert_history_query_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            history = dashboard.HealthHistory(Path(directory) / "history.sqlite3")
+            for query in (
+                {"view": ["other"]}, {"view": ["history"], "view2": ["x"]},
+                {"view": ["history"], "page_size": ["26"]}, {"view": ["history"], "status": ["active"]},
+                {"view": ["history"], "acknowledgment": ["unknown"]},
+                {"view": ["history"], "hostname": ["x" * 254]}, {"view": ["history"], "hostname": ["x\n"]},
+                {"view": ["history"], "start": ["nan"]}, {"view": ["history"], "start": ["3"], "end": ["2"]},
+                {"view": ["history"], "anchor": [""]}, {"view": ["history"], "page": ["1", "2"]},
+                {"view": ["active"], "status": ["unknown"]},
+            ):
+                with self.subTest(query=query), self.assertRaises(ValueError):
+                    history.alerts(query)
 
     def test_health_history_confirms_failures_recovers_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -350,13 +420,14 @@ class MetricsTests(unittest.TestCase):
 
         markup = Tabs()
         markup.feed((PATH.parent / "index.html").read_text())
-        self.assertEqual(len(markup.tabs), 5)
-        for index, tab in enumerate(markup.tabs):
+        self.assertEqual(len(markup.tabs), 7)
+        for tab in markup.tabs:
             panel = markup.panels[tab["aria-controls"]]
+            selected = tab["id"] in {"overview-tab", "alerts-active-tab"}
             self.assertEqual(panel["aria-labelledby"], tab["id"])
-            self.assertEqual(tab["aria-selected"], "true" if index == 0 else "false")
-            self.assertEqual(tab["tabindex"], "0" if index == 0 else "-1")
-            self.assertEqual("hidden" in panel, index != 0)
+            self.assertEqual(tab["aria-selected"], "true" if selected else "false")
+            self.assertEqual(tab["tabindex"], "0" if selected else "-1")
+            self.assertEqual("hidden" in panel, not selected)
             self.assertEqual(panel["tabindex"], "0")
 
     def test_health_checks_policy_validation_and_disabled(self):
@@ -797,6 +868,12 @@ class MetricsTests(unittest.TestCase):
                     headers, _ = request(endpoint, "POST", same_origin)
                     self.assertIn(b"204", headers)
                     self.assertEqual(sampler.health.history.alerts({})["unacknowledged"], 0)
+                    sampler.health.history.update([{**failure, "checked": now + 120, "reachable": True, "error": None}])
+                    headers, body = request("/api/alerts?view=history&status=recovered&acknowledgment=acknowledged")
+                    self.assertIn(b"200 OK", headers)
+                    self.assertEqual([item["id"] for item in json.loads(body)["alerts"]], [alert_id])
+                    headers, _ = request("/api/alerts?view=history&status=active")
+                    self.assertIn(b"400", headers)
                     headers, _ = request("/api/alerts/999/acknowledge", "POST", same_origin)
                     self.assertIn(b"404", headers)
                     headers, _ = request("/api/alerts?page=0")

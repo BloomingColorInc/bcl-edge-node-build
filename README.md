@@ -698,7 +698,8 @@ An outage is confirmed after two consecutive failures; recovery needs one succes
 probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.
 The header and Alerts tab show confirmed probe outages; authenticated dashboard users can acknowledge them.
 Acknowledgment is shared and does not resolve an outage or change gateway configuration. The dashboard does
-not send external notifications.
+not send external notifications. The Alerts tab separates active and unacknowledged alerts from a pageable,
+filterable history of recovered or interrupted alerts.
 Deployment information distinguishes desired settings captured during dashboard deployment from fresh
 gateway-reported Caddy version, build/Layer 4 revisions, uptime, and startup hostnames/upstream/resource limits.
 Running information requires an updated audit-enabled gateway; it is explicitly unavailable otherwise.

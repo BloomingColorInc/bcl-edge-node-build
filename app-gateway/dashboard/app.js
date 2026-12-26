@@ -17,6 +17,12 @@ let alertRequest = null;
 let alertMutating = false;
 let alertRowsKey = null;
 let alertPagesKey = null;
+let alertHistoryPage = 1;
+let alertHistoryAnchor = null;
+let alertHistoryFilters = {page_size: "25"};
+let alertHistoryRequest = null;
+let alertHistoryRowsKey = null;
+let alertHistoryPagesKey = null;
 
 const dashboardTabs = Array.from(byId("dashboard-tabs").querySelectorAll('[role="tab"]'));
 
@@ -49,9 +55,37 @@ dashboardTabs.forEach((tab, index) => {
   });
 });
 
+const alertTabs = Array.from(byId("alert-tabs").querySelectorAll('[role="tab"]'));
+
+function selectAlertView(tab, focus = false) {
+  for (const item of alertTabs) {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    byId(item.getAttribute("aria-controls")).hidden = !selected;
+  }
+  if (focus) tab.focus({preventScroll: true});
+  if (tab.id === "alerts-history-tab") refreshAlertHistory(alertHistoryPage, alertHistoryPage !== 1);
+}
+
+alertTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => selectAlertView(tab));
+  tab.addEventListener("keydown", event => {
+    let destination;
+    if (event.key === "ArrowRight") destination = (index + 1) % alertTabs.length;
+    else if (event.key === "ArrowLeft") destination = (index + alertTabs.length - 1) % alertTabs.length;
+    else if (event.key === "Home") destination = 0;
+    else if (event.key === "End") destination = alertTabs.length - 1;
+    else return;
+    event.preventDefault();
+    selectAlertView(alertTabs[destination], true);
+  });
+});
+
 byId("alert-indicator").addEventListener("click", event => {
   event.preventDefault();
   selectTab(byId("alerts-tab"), true);
+  selectAlertView(byId("alerts-active-tab"));
   refreshAlerts(1, false);
 });
 byId("alerts-latest").addEventListener("click", () => refreshAlerts(1, false));
@@ -369,6 +403,7 @@ async function acknowledgeAlert(id, button) {
   if (alertMutating) return;
   alertMutating = true;
   if (alertRequest) alertRequest.abort();
+  if (alertHistoryRequest) alertHistoryRequest.abort();
   button.disabled = true;
   byId("alerts-action-status").textContent = "Acknowledging alert…";
   try {
@@ -383,7 +418,41 @@ async function acknowledgeAlert(id, button) {
     alertMutating = false;
     button.disabled = false;
     refreshAlerts(alertPage, alertPage !== 1);
+    if (!byId("alerts-history-panel").hidden) refreshAlertHistory(alertHistoryPage, alertHistoryPage !== 1);
   }
+}
+
+function renderAlertRows(alerts, target, history = false) {
+  const rows = document.createDocumentFragment();
+  for (const alert of alerts) {
+    const row = document.createElement("tr");
+    const condition = {active: "Active: probe failed", recovered: "Recovered", unknown: "Unknown: monitoring interrupted"}[alert.status] || "Unknown";
+    const acknowledged = alert.acknowledged === null ? "Not acknowledged"
+      : `Acknowledged ${new Date(alert.acknowledged * 1000).toLocaleString()}`;
+    const values = [new Date(alert.started * 1000).toLocaleString()];
+    if (history) values.push(alert.ended === null ? "—" : new Date(alert.ended * 1000).toLocaleString());
+    values.push(`${alert.hostname} ${alert.path}`, condition, alert.detail || "Probe failed", acknowledged);
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    const action = document.createElement("td");
+    action.className = "log-controls";
+    if (alert.acknowledged === null) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Acknowledge";
+      button.setAttribute("aria-label", `Acknowledge alert for ${alert.hostname} ${alert.path}, ${new Date(alert.started * 1000).toLocaleString()}`);
+      button.addEventListener("click", () => acknowledgeAlert(alert.id, button));
+      action.appendChild(button);
+    } else {
+      action.textContent = "—";
+    }
+    row.appendChild(action);
+    rows.appendChild(row);
+  }
+  byId(target).replaceChildren(rows);
 }
 
 async function refreshAlerts(page = 1, useAnchor = true) {
@@ -408,34 +477,7 @@ async function refreshAlerts(page = 1, useAnchor = true) {
     indicator.dataset.state = latest ? "alert" : "normal";
     const rowsKey = JSON.stringify(data.alerts);
     if (rowsKey !== alertRowsKey) {
-      const rows = document.createDocumentFragment();
-      for (const alert of data.alerts) {
-        const row = document.createElement("tr");
-        const condition = {active: "Active: probe failed", recovered: "Recovered", unknown: "Unknown: monitoring interrupted"}[alert.status] || "Unknown";
-        const acknowledged = alert.acknowledged === null ? "Not acknowledged"
-          : `Acknowledged ${new Date(alert.acknowledged * 1000).toLocaleString()}`;
-        for (const value of [new Date(alert.started * 1000).toLocaleString(), `${alert.hostname} ${alert.path}`,
-          condition, alert.detail || "Probe failed", acknowledged]) {
-          const cell = document.createElement("td");
-          cell.textContent = value;
-          row.appendChild(cell);
-        }
-        const action = document.createElement("td");
-        action.className = "log-controls";
-        if (alert.acknowledged === null) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.textContent = "Acknowledge";
-          button.setAttribute("aria-label", `Acknowledge alert for ${alert.hostname} ${alert.path}, ${new Date(alert.started * 1000).toLocaleString()}`);
-          button.addEventListener("click", () => acknowledgeAlert(alert.id, button));
-          action.appendChild(button);
-        } else {
-          action.textContent = "—";
-        }
-        row.appendChild(action);
-        rows.appendChild(row);
-      }
-      byId("alerts-events").replaceChildren(rows);
+      renderAlertRows(data.alerts, "alerts-events");
       alertRowsKey = rowsKey;
     }
     alertPage = data.page;
@@ -509,6 +551,102 @@ async function refreshLog(page = 1, useAnchor = true) {
   }
 }
 
+function updateApplicationOptions(id, hostnames) {
+  const select = byId(id);
+  const selected = select.value;
+  const apps = [...new Set([...hostnames, ...(selected ? [selected] : [])])].sort();
+  const existing = Array.from(select.options).slice(1).map(option => option.value);
+  if (apps.length !== existing.length || apps.some((hostname, index) => hostname !== existing[index])) {
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "All applications";
+    select.replaceChildren(all, ...apps.map(hostname => {
+      const option = document.createElement("option");
+      option.value = hostname;
+      option.textContent = hostname;
+      return option;
+    }));
+    select.value = selected;
+  }
+}
+
+async function refreshAlertHistory(page = 1, useAnchor = true) {
+  if (alertMutating) return;
+  if (alertHistoryRequest) alertHistoryRequest.abort();
+  const request = new AbortController();
+  alertHistoryRequest = request;
+  const params = new URLSearchParams({...alertHistoryFilters, view: "history", page: String(page)});
+  if (useAnchor && alertHistoryAnchor !== null) params.set("anchor", alertHistoryAnchor);
+  try {
+    const response = await fetch(`/api/alerts?${params}`, {cache: "no-store", signal: request.signal});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (alertHistoryRequest !== request) return;
+    updateApplicationOptions("alerts-history-app", data.apps);
+    const rowsKey = JSON.stringify(data.alerts);
+    if (rowsKey !== alertHistoryRowsKey) {
+      renderAlertRows(data.alerts, "alerts-history-events", true);
+      alertHistoryRowsKey = rowsKey;
+    }
+    alertHistoryPage = data.page;
+    alertHistoryAnchor = data.anchor;
+    const pagesKey = `${alertHistoryPage}/${data.pages}`;
+    if (pagesKey !== alertHistoryPagesKey) {
+      renderPages("alerts-history-pagination", alertHistoryPage, data.pages, refreshAlertHistory);
+      alertHistoryPagesKey = pagesKey;
+    }
+    const first = data.total ? (alertHistoryPage - 1) * Number(alertHistoryFilters.page_size) + 1 : 0;
+    const last = first ? first + data.alerts.length - 1 : 0;
+    const status = data.total
+      ? `Showing ${first}–${last} of ${data.total} alerts. Page ${alertHistoryPage} of ${data.pages}.`
+      : "No matching alert history.";
+    if (byId("alerts-history-status").textContent !== status) byId("alerts-history-status").textContent = status;
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    byId("alerts-history-events").replaceChildren();
+    byId("alerts-history-pagination").replaceChildren();
+    alertHistoryRowsKey = null;
+    alertHistoryPagesKey = null;
+    byId("alerts-history-status").textContent = `Alert history unavailable: ${error.message}. Check dashboard logs.`;
+  } finally {
+    if (alertHistoryRequest === request) alertHistoryRequest = null;
+  }
+}
+
+function applyAlertHistoryFilters() {
+  const start = byId("alerts-history-start").value;
+  const end = byId("alerts-history-end").value;
+  byId("alerts-history-end").setCustomValidity(start && end && new Date(start) > new Date(end)
+    ? "Through time must not be before from time." : "");
+  if (!byId("alerts-history-filters").reportValidity()) return;
+  alertHistoryFilters = {
+    page_size: byId("alerts-history-size").value,
+    hostname: byId("alerts-history-app").value,
+    status: byId("alerts-history-condition").value,
+    acknowledgment: byId("alerts-history-ack").value,
+    start: start ? String(new Date(start).getTime() / 1000) : "",
+    end: end ? String(new Date(end).getTime() / 1000 + 1) : "",
+  };
+  alertHistoryAnchor = null;
+  alertHistoryPage = 1;
+  refreshAlertHistory(1, false);
+}
+
+byId("alerts-history-filters").addEventListener("submit", event => { event.preventDefault(); applyAlertHistoryFilters(); });
+byId("alerts-history-size").addEventListener("change", applyAlertHistoryFilters);
+byId("alerts-history-reset").addEventListener("click", () => {
+  byId("alerts-history-filters").reset();
+  byId("alerts-history-end").setCustomValidity("");
+  applyAlertHistoryFilters();
+});
+byId("alerts-history-start").addEventListener("input", () => byId("alerts-history-end").setCustomValidity(""));
+byId("alerts-history-end").addEventListener("input", () => byId("alerts-history-end").setCustomValidity(""));
+byId("alerts-history-latest").addEventListener("click", () => {
+  alertHistoryPage = 1;
+  alertHistoryAnchor = null;
+  refreshAlertHistory(1, false);
+});
+
 async function refreshHealthHistory(page = 1, useAnchor = true) {
   if (healthRequest) healthRequest.abort();
   const request = new AbortController();
@@ -520,22 +658,7 @@ async function refreshHealthHistory(page = 1, useAnchor = true) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (healthRequest !== request) return;
-    const select = byId("health-history-app");
-    const selected = select.value;
-    const apps = [...new Set([...data.apps, ...(selected ? [selected] : [])])].sort();
-    const existing = Array.from(select.options).slice(1).map(option => option.value);
-    if (apps.length !== existing.length || apps.some((hostname, index) => hostname !== existing[index])) {
-      const all = document.createElement("option");
-      all.value = "";
-      all.textContent = "All applications";
-      select.replaceChildren(all, ...apps.map(hostname => {
-        const option = document.createElement("option");
-        option.value = hostname;
-        option.textContent = hostname;
-        return option;
-      }));
-      select.value = selected;
-    }
+    updateApplicationOptions("health-history-app", data.apps);
     renderHealthHistory(data);
     healthPage = data.page;
     healthAnchor = data.anchor;
@@ -624,3 +747,8 @@ setInterval(refresh, 5000);
 setInterval(() => { if (logPage === 1 && !logRequest) refreshLog(1, false); }, 5000);
 setInterval(() => { if (healthPage === 1 && !healthRequest) refreshHealthHistory(1, false); }, 60000);
 setInterval(() => { if (!alertRequest && !alertMutating) refreshAlerts(alertPage, alertPage !== 1); }, 15000);
+setInterval(() => {
+  if (!alertHistoryRequest && !alertMutating && !byId("alerts-panel").hidden && !byId("alerts-history-panel").hidden) {
+    refreshAlertHistory(alertHistoryPage, alertHistoryPage !== 1);
+  }
+}, 15000);

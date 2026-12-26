@@ -74,13 +74,35 @@
       <nav id="health-history-pagination" class="log-controls log-pagination" aria-label="Health change pages"></nav>
     </section>
     <section id="alerts-panel" class="tab-panel card" role="tabpanel" aria-labelledby="alerts-tab" tabindex="0" hidden>
-      <div class="log-heading"><h2>Application health alerts</h2><div class="log-controls"><button id="alerts-latest" type="button">Latest</button></div></div>
+      <h2>Application health alerts</h2>
       <p>Alerts begin after two consecutive failed probes. Acknowledgment records that someone has seen the alert; it does not resolve an outage.</p>
-      <p>Unacknowledged alerts remain here after recovery. Active acknowledged alerts remain visible. Monitoring interruptions are shown as unknown, not as recovery.</p>
-      <p id="alerts-status" role="status">Checking alerts…</p>
+      <p>Active alerts includes all ongoing failures and all unacknowledged alerts. Recovered or interrupted alerts also appear in history.</p>
       <p id="alerts-action-status" role="status"></p>
-      <div class="log-table"><table><thead><tr><th>First failure</th><th>Application / path</th><th>Condition</th><th>Detail</th><th>Acknowledgment</th><th>Action</th></tr></thead><tbody id="alerts-events"></tbody></table></div>
-      <nav id="alerts-pagination" class="log-controls log-pagination" aria-label="Alert pages"></nav>
+      <div id="alert-tabs" class="alert-tabs" role="tablist" aria-label="Application health alert views">
+        <button id="alerts-active-tab" type="button" role="tab" aria-controls="alerts-active-panel" aria-selected="true" tabindex="0">Active alerts</button>
+        <button id="alerts-history-tab" type="button" role="tab" aria-controls="alerts-history-panel" aria-selected="false" tabindex="-1">Alert history</button>
+      </div>
+      <section id="alerts-active-panel" class="tab-panel" role="tabpanel" aria-labelledby="alerts-active-tab" tabindex="0">
+        <div class="log-controls"><button id="alerts-latest" type="button">Latest</button></div>
+        <p id="alerts-status" role="status">Checking alerts…</p>
+        <div class="log-table"><table><thead><tr><th>First failure</th><th>Application / path</th><th>Condition</th><th>Detail</th><th>Acknowledgment</th><th>Action</th></tr></thead><tbody id="alerts-events"></tbody></table></div>
+        <nav id="alerts-pagination" class="log-controls log-pagination" aria-label="Active alert pages"></nav>
+      </section>
+      <section id="alerts-history-panel" class="tab-panel" role="tabpanel" aria-labelledby="alerts-history-tab" tabindex="0" hidden>
+        <div class="log-controls"><button id="alerts-history-latest" type="button">Latest</button></div>
+        <form id="alerts-history-filters" class="log-filters">
+          <label>Application / hostname<select id="alerts-history-app"><option value="">All applications</option></select></label>
+          <label>Condition<select id="alerts-history-condition"><option value="">All conditions</option><option value="recovered">Recovered</option><option value="unknown">Unknown</option></select></label>
+          <label>Acknowledgment<select id="alerts-history-ack"><option value="">All alerts</option><option value="acknowledged">Acknowledged</option><option value="unacknowledged">Not acknowledged</option></select></label>
+          <label>First failure from (local time)<input id="alerts-history-start" type="datetime-local" step="1"></label>
+          <label>First failure through (local time)<input id="alerts-history-end" type="datetime-local" step="1"></label>
+          <label>Rows per page<select id="alerts-history-size"><option>25</option><option>50</option><option>100</option></select></label>
+          <button type="submit">Apply filters</button><button id="alerts-history-reset" type="button">Clear</button>
+        </form>
+        <p id="alerts-history-status" role="status">Checking alert history…</p>
+        <div class="log-table"><table><thead><tr><th>First failure</th><th>Ended / last observed</th><th>Application / path</th><th>Condition</th><th>Detail</th><th>Acknowledgment</th><th>Action</th></tr></thead><tbody id="alerts-history-events"></tbody></table></div>
+        <nav id="alerts-history-pagination" class="log-controls log-pagination" aria-label="Alert history pages"></nav>
+      </section>
     </section>
     <section id="connections-panel" class="tab-panel card connection-log" role="tabpanel" aria-labelledby="connections-tab" tabindex="0" hidden>
       <div class="log-heading">

@@ -848,6 +848,14 @@ previous alert unknown rather than recovered; an unacknowledged unknown alert re
 An outage already confirmed when this feature is first deployed is recorded as unknown at restart. Subsequent
 failures must be confirmed again, so a continuing outage can produce a new alert after an interruption.
 
+Within **Alerts**, **Active alerts** includes ongoing failures and every unacknowledged alert, even after recovery
+or interruption. **Alert history** includes all recovered and interrupted alerts, both acknowledged and
+unacknowledged; an unacknowledged history item therefore appears in both views and can be acknowledged in either.
+History can be filtered by application, condition, acknowledgment, and first-failure date/time (local time,
+through-time inclusive to the selected second). Choose 25, 50, or 100 rows per page; **Latest** returns to the
+newest matching alerts and **Clear** resets the filters. New recoveries, acknowledgments, or retention cleanup
+can change the contents of history pages while browsing.
+
 Any authenticated dashboard user can acknowledge an alert. The acknowledgment is shared across browsers and
 dashboard restarts, does not resolve the condition, and does not identify an individual when a shared dashboard
 login is used. It is the dashboard's only state-changing operation and uses a same-origin HTTPS request; it does

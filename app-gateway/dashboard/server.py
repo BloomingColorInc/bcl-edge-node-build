@@ -57,6 +57,26 @@ def health_history_cutoff(now):
     return current.replace(year=year, month=month, day=day).timestamp()
 
 
+def history_date_range(values):
+    dates = []
+    for key in ("start", "end"):
+        try:
+            value = float(values[key]) if values.get(key) else None
+        except ValueError:
+            raise ValueError("Invalid timestamp") from None
+        if value is not None and (not math.isfinite(value) or not 0 <= value <= 253402300800):
+            raise ValueError("Invalid timestamp")
+        dates.append(value)
+    if dates[0] is not None and dates[1] is not None and dates[0] > dates[1]:
+        raise ValueError("Invalid time range")
+    return dates
+
+
+def validate_history_anchor(anchor):
+    if anchor is not None and (not re.fullmatch(r"0|[1-9]\d{0,18}", anchor) or int(anchor) > 2**63 - 1):
+        raise ValueError("Invalid history anchor")
+
+
 def enabled_hostnames(value):
     names = value.split(",") if value else []
     if len(names) > 32 or len(set(names)) != len(names):
@@ -102,6 +122,7 @@ class HealthHistory:
                 acknowledged REAL)""")
             db.execute("CREATE INDEX IF NOT EXISTS alerts_status ON alerts(status, acknowledged)")
             db.execute("CREATE INDEX IF NOT EXISTS alerts_acknowledged ON alerts(acknowledged, id DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS alerts_hostname ON alerts(hostname)")
             if not alerts_exist:
                 db.execute("""INSERT INTO alerts(hostname,path,started,status,detail)
                     SELECT s.hostname,s.path,s.since,'active',coalesce(
@@ -174,14 +195,29 @@ class HealthHistory:
                           AND max(ended, acknowledged) < ?""", (cutoff,))
 
     def alerts(self, query):
-        if set(query) - {"page", "anchor"} or any(len(values) != 1 for values in query.values()):
+        allowed = {"view", "page", "anchor", "page_size", "hostname", "status", "acknowledgment", "start", "end"}
+        if set(query) - allowed or any(len(values) != 1 for values in query.values()):
             raise ValueError("Invalid alerts query")
-        page = query.get("page", ["1"])[0]
-        anchor = query.get("anchor", [None])[0]
+        values = {key: items[0] for key, items in query.items()}
+        view = values.get("view", "active")
+        if view not in {"active", "history"}:
+            raise ValueError("Invalid alert view")
+        if view == "active" and set(values) - {"view", "page", "anchor"}:
+            raise ValueError("Filters apply only to alert history")
+        page = values.get("page", "1")
+        anchor = values.get("anchor")
         if not re.fullmatch(r"[1-9]\d{0,6}", page):
             raise ValueError("Invalid page")
-        if anchor is not None and (not re.fullmatch(r"0|[1-9]\d{0,18}", anchor) or int(anchor) > 2**63 - 1):
-            raise ValueError("Invalid alert anchor")
+        validate_history_anchor(anchor)
+        if values.get("page_size", "25") not in {"25", "50", "100"}:
+            raise ValueError("Invalid page size")
+        size = int(values.get("page_size", "25"))
+        hostname, status, acknowledgment = (values.get(key, "") for key in ("hostname", "status", "acknowledgment"))
+        if len(hostname) > 253 or any(ord(char) < 32 for char in hostname):
+            raise ValueError("Invalid hostname filter")
+        if status not in {"", "recovered", "unknown"} or acknowledgment not in {"", "acknowledged", "unacknowledged"}:
+            raise ValueError("Invalid alert filter")
+        dates = history_date_range(values)
         uri = self.path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.execute("PRAGMA query_only=ON")
@@ -191,21 +227,37 @@ class HealthHistory:
                                    ORDER BY id DESC LIMIT 1""").fetchone()
             if anchor is None:
                 anchor = str(db.execute("SELECT coalesce(max(id), 0) FROM alerts").fetchone()[0])
-            total = db.execute("""SELECT count(*) FROM alerts
-                                WHERE id <= ? AND (acknowledged IS NULL OR status='active')""",
-                               (int(anchor),)).fetchone()[0]
-            pages = max(1, (total + 24) // 25)
+            clauses = ["id <= ?", "(acknowledged IS NULL OR status='active')" if view == "active" else "status != 'active'"]
+            params = [int(anchor)]
+            for column, value in (("hostname", hostname), ("status", status)):
+                if value:
+                    clauses.append(f"{column} = ?")
+                    params.append(value)
+            if acknowledgment:
+                clauses.append("acknowledged IS NOT NULL" if acknowledgment == "acknowledged" else "acknowledged IS NULL")
+            for operator, value in zip((">=", "<"), dates):
+                if value is not None:
+                    clauses.append(f"started {operator} ?")
+                    params.append(value)
+            where = " WHERE " + " AND ".join(clauses)
+            total = db.execute("SELECT count(*) FROM alerts" + where, params).fetchone()[0]
+            pages = max(1, (total + size - 1) // size)
             page = min(int(page), pages)
-            rows = db.execute("""SELECT id,hostname,path,started,status,ended,detail,acknowledged FROM alerts
-                WHERE id <= ? AND (acknowledged IS NULL OR status='active')
-                ORDER BY id DESC LIMIT 25 OFFSET ?""", (int(anchor), (page - 1) * 25)).fetchall()
+            rows = db.execute("SELECT id,hostname,path,started,status,ended,detail,acknowledged FROM alerts" + where +
+                              " ORDER BY id DESC LIMIT ? OFFSET ?", (*params, size, (page - 1) * size)).fetchall()
+            apps = ([row[0] for row in db.execute("""SELECT DISTINCT hostname FROM alerts
+                     WHERE id <= ? AND status != 'active' ORDER BY hostname""", (int(anchor),))]
+                    if view == "history" else None)
         alerts = [dict(zip(("id", "hostname", "path", "started", "status", "ended", "detail", "acknowledged"), row))
                   for row in rows]
         for alert in alerts:
             alert["id"] = str(alert["id"])
-        return {"alerts": alerts, "total": total, "page": page, "pages": pages, "anchor": anchor,
-                "unacknowledged": unacknowledged,
-                "latest": dict(zip(("hostname", "path", "status", "detail"), latest)) if latest else None}
+        result = {"alerts": alerts, "total": total, "page": page, "pages": pages, "anchor": anchor,
+                  "unacknowledged": unacknowledged,
+                  "latest": dict(zip(("hostname", "path", "status", "detail"), latest)) if latest else None}
+        if apps is not None:
+            result["apps"] = apps
+        return result
 
     def acknowledge(self, alert_id):
         uri = self.path.resolve().as_uri() + "?mode=rw"
@@ -243,20 +295,9 @@ class HealthHistory:
             raise ValueError("Invalid hostname filter")
         if status not in {"", "failed", "reachable", "unknown"}:
             raise ValueError("Invalid change filter")
-        dates = []
-        for key in ("start", "end"):
-            try:
-                value = float(values[key]) if values.get(key) else None
-            except ValueError:
-                raise ValueError("Invalid timestamp") from None
-            if value is not None and (not math.isfinite(value) or not 0 <= value <= 253402300800):
-                raise ValueError("Invalid timestamp")
-            dates.append(value)
-        if dates[0] is not None and dates[1] is not None and dates[0] > dates[1]:
-            raise ValueError("Invalid time range")
+        dates = history_date_range(values)
         anchor = values.get("anchor")
-        if anchor is not None and (not re.fullmatch(r"0|[1-9]\d{0,18}", anchor) or int(anchor) > 2**63 - 1):
-            raise ValueError("Invalid history anchor")
+        validate_history_anchor(anchor)
         uri = self.path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.execute("PRAGMA query_only=ON")
