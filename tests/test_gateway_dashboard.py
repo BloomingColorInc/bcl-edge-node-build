@@ -753,6 +753,27 @@ class MetricsTests(unittest.TestCase):
             expired = dashboard.audit_snapshot(path, True, "events-00000000000000000000.jsonl:1")
             self.assertTrue(any("expired" in item for item in expired["warnings"]))
 
+    def test_connection_storage_availability_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.assertIn("not enabled", dashboard.audit_storage(path, False)["reason"])
+            self.assertIn("unavailable", dashboard.audit_storage(path, True)["reason"])
+            status = {"updated": time.time(), "producer_updated": time.time()}
+            (path / "status.json").write_text(json.dumps(status))
+            self.assertIn("does not report", dashboard.audit_storage(path, True)["reason"])
+            status["storage"] = {"used_bytes": 25, "limit_bytes": 100}
+            (path / "status.json").write_text(json.dumps(status))
+            self.assertEqual(dashboard.audit_storage(path, True),
+                             {"available": True, "used_bytes": 25, "limit_bytes": 100})
+            for used, limit in ((True, 100), (-1, 100), (101, 100), (0, 0), (0, "100")):
+                status["storage"] = {"used_bytes": used, "limit_bytes": limit}
+                (path / "status.json").write_text(json.dumps(status))
+                self.assertIn("invalid", dashboard.audit_storage(path, True)["reason"])
+            status["storage"] = {"used_bytes": 25, "limit_bytes": 100}
+            status["updated"] = time.time() - 21
+            (path / "status.json").write_text(json.dumps(status))
+            self.assertIn("stale", dashboard.audit_storage(path, True)["reason"])
+
     def test_connection_log_rejects_symlink_and_incomplete_record(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -884,13 +905,23 @@ class MetricsTests(unittest.TestCase):
                     headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])
+                    headers, body = request("/api/connection-storage")
+                    self.assertIn(b"200 OK", headers)
+                    self.assertFalse(json.loads(body)["available"])
                     audit_dir = Path(directory) / "audit"
                     audit_dir.mkdir()
                     (audit_dir / "events-00000000000000000001.jsonl").write_text(json.dumps({
                         "time": 1000, "type": "accepted", "remote": "192.0.2.1:443", "server_name": "app.test",
                     }) + "\n")
                     audit.Indexer(audit_dir).build({}, once=True)
+                    (audit_dir / "status.json").write_text(json.dumps({
+                        "updated": time.time(), "storage": {"used_bytes": 123, "limit_bytes": 456},
+                    }))
                     with mock.patch.object(dashboard, "AUDIT_DIR", audit_dir), mock.patch.object(dashboard, "AUDIT_ENABLED", True):
+                        headers, body = request("/api/connection-storage")
+                        self.assertIn(b"200 OK", headers)
+                        self.assertEqual(json.loads(body),
+                                         {"available": True, "used_bytes": 123, "limit_bytes": 456})
                         headers, body = request("/api/connections?page=1&target=app")
                         self.assertIn(b"200 OK", headers)
                         self.assertEqual(json.loads(body)["total"], 1)

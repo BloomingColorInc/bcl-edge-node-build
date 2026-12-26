@@ -7,6 +7,7 @@ let logPage = 1;
 let logAnchor = null;
 let logFilters = {page_size: "25"};
 let logRequest = null;
+let storageRequest = null;
 let healthPage = 1;
 let healthAnchor = null;
 let healthFilters = {page_size: "25"};
@@ -551,6 +552,53 @@ async function refreshLog(page = 1, useAnchor = true) {
   }
 }
 
+function formatStorage(bytes) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return `${bytes.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+async function refreshStorage() {
+  if (storageRequest) storageRequest.abort();
+  const request = new AbortController();
+  storageRequest = request;
+  const gauge = byId("storage-gauge");
+  const status = byId("storage-status");
+  try {
+    const response = await fetch("/api/connection-storage", {cache: "no-store", signal: request.signal});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (storageRequest !== request) return;
+    if (data.available === false) {
+      if (typeof data.reason !== "string" || !data.reason) throw new Error("Invalid storage data");
+      gauge.hidden = true;
+      const message = `Event storage unavailable: ${data.reason}`;
+      if (status.textContent !== message) status.textContent = message;
+      return;
+    }
+    if (data.available !== true || !Number.isSafeInteger(data.used_bytes) ||
+        !Number.isSafeInteger(data.limit_bytes) || data.used_bytes < 0 ||
+        data.limit_bytes <= 0 || data.used_bytes > data.limit_bytes) {
+      throw new Error("Invalid storage data");
+    }
+    const percent = data.used_bytes / data.limit_bytes * 100;
+    const summary = `${formatStorage(data.used_bytes)} of ${formatStorage(data.limit_bytes)} (${percent.toFixed(1)}%)`;
+    gauge.max = data.limit_bytes;
+    gauge.value = data.used_bytes;
+    gauge.setAttribute("aria-valuetext", summary);
+    gauge.hidden = false;
+    if (status.textContent !== summary) status.textContent = summary;
+  } catch (error) {
+    if (storageRequest !== request || error.name === "AbortError") return;
+    gauge.hidden = true;
+    const message = `Event storage unavailable: ${error.message}. Check dashboard and collector logs.`;
+    if (status.textContent !== message) status.textContent = message;
+  } finally {
+    if (storageRequest === request) storageRequest = null;
+  }
+}
+
 function updateApplicationOptions(id, hostnames) {
   const select = byId(id);
   const selected = select.value;
@@ -741,10 +789,12 @@ byId("log-latest").addEventListener("click", () => { logPage = 1; logAnchor = nu
 window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
 refreshLog();
+refreshStorage();
 refreshHealthHistory();
 refreshAlerts();
 setInterval(refresh, 5000);
 setInterval(() => { if (logPage === 1 && !logRequest) refreshLog(1, false); }, 5000);
+setInterval(refreshStorage, 5000);
 setInterval(() => { if (healthPage === 1 && !healthRequest) refreshHealthHistory(1, false); }, 60000);
 setInterval(() => { if (!alertRequest && !alertMutating) refreshAlerts(alertPage, alertPage !== 1); }, 15000);
 setInterval(() => {

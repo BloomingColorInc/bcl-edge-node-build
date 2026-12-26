@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Receive gateway connection events and keep a bounded local log."""
 
+import calendar
 import errno
 import json
 import os
@@ -13,26 +14,34 @@ import sys
 import threading
 import time
 from contextlib import closing
+from datetime import datetime, timezone
 
 ROOT = Path("/run/gateway-audit")
 SOCKET_PATH = ROOT / "ingest.sock"
 DATA_DIR = Path("/var/lib/gateway-audit")
 STATUS_PATH = DATA_DIR / "status.json"
-RETENTION_SECONDS = 7 * 24 * 60 * 60
+RETENTION_MONTHS = 13
 MAX_BYTES = 8 * 1024 * 1024 * 1024
 SEGMENT_BYTES = 16 * 1024 * 1024
-SEGMENT_SECONDS = 60 * 60
+SEGMENT_SECONDS = 24 * 60 * 60
 MAX_SEGMENTS = 8192
 STATUS_RESERVE = 65536
 MAX_DATAGRAM = 4096
 SEGMENT_NAME = re.compile(r"events-(\d{20})\.jsonl\Z")
 
 
+def retention_cutoff(now):
+    current = datetime.fromtimestamp(now, timezone.utc)
+    year, month = divmod(current.year * 12 + current.month - 1 - RETENTION_MONTHS, 12)
+    month += 1
+    day = min(current.day, calendar.monthrange(year, month)[1])
+    return current.replace(year=year, month=month, day=day).timestamp()
+
+
 class Store:
-    def __init__(self, path, max_bytes=MAX_BYTES, retention=RETENTION_SECONDS):
+    def __init__(self, path, max_bytes=MAX_BYTES):
         self.path = path
         self.max_bytes = max_bytes
-        self.retention = retention
         self.current = None
         self.current_path = None
         self.current_started = None
@@ -53,7 +62,7 @@ class Store:
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"Unexpected audit data file type: {path.name}")
-            result.append((int(match.group(1)), path, info.st_size))
+            result.append((int(match.group(1)), path, info.st_size, info.st_mtime))
         return sorted(result)
 
     def close(self):
@@ -74,12 +83,13 @@ class Store:
         if self.current is not None and now - self.last_check < 5 and self.total_size + incoming <= capacity:
             return
         segments = self.segments()
-        total = sum(size for _, _, size in segments)
+        total = sum(size for _, _, size, _ in segments)
         count = len(segments)
         if incoming > capacity:
             raise ValueError("Audit event exceeds available log capacity")
-        for started_ns, path, size in segments:
-            expired = started_ns / 1e9 <= now - self.retention
+        cutoff = retention_cutoff(now)
+        for _, path, size, last_write in segments:
+            expired = last_write < cutoff
             reserve_segment = self.current is None and incoming > 0
             if not expired and total + incoming <= capacity and count + reserve_segment <= MAX_SEGMENTS:
                 continue
@@ -371,6 +381,8 @@ def main():
                 try:
                     store.maintain(now)
                     status["trimmed_segments"] = store.trimmed
+                    status["storage"] = {"used_bytes": store.total_size,
+                                         "limit_bytes": store.max_bytes - STATUS_RESERVE}
                     status["updated"] = now
                     write_status(STATUS_PATH, status)
                 except (OSError, ValueError) as exc:

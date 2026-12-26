@@ -126,6 +126,9 @@ canvas { width: 100%; height: 220px; display: block; margin: 1rem 0; }
 .log-filters label { display: grid; gap: .3rem; color: var(--muted); font-size: .85rem; }
 .log-filters input, .log-filters select { min-width: 0; max-width: 100%; }
 .log-pagination { margin-top: .8rem; align-items: center; }
+.storage-usage { margin-top: 1rem; }
+.storage-usage h3 { font-size: .9rem; margin: 0 0 .4rem; }
+.storage-usage meter { width: min(100%, 28rem); height: 1rem; }
 #log-status { margin: .8rem 0; }
 .log-table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }

@@ -707,6 +707,9 @@ See the [health-check and deployment runbook](RUNBOOKS.md#per-app-health-checks-
 The existing interface RX/TX graphs remain available alongside gateway-only upload/download and NetBird
 tunnel-interface graphs. Enable connection logging and rebuild/redeploy the gateway, collector, and dashboard
 to obtain gateway counters; disabled, stale, and missing sources are explicitly labeled, not shown as zero.
+Connection event retention targets 13 calendar months but may be shorter when storage or segment limits are reached;
+the Connections tab shows event-segment usage against its cap. See the
+[connection logging runbook](RUNBOOKS.md#optional-connection-logging).
 Gateway totals include active approved TLS streams (including handshake bytes), count each direction once, and
 reset on Caddy restart. Rejected streams and tunnel overhead are excluded. An optional dashed overlay compares
 gateway rates with interface RX/TX on one scale; separate charts share time alignment but scale independently.

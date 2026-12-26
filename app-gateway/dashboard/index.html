@@ -109,6 +109,12 @@
         <div><h2 id="connection-log-title">Connection events</h2><p>Best-effort TLS connection observations, not application requests.</p></div>
         <div class="log-controls"><button id="log-latest" type="button">Latest</button></div>
       </div>
+      <section class="storage-usage" aria-labelledby="storage-title">
+        <h3 id="storage-title">Connection event storage</h3>
+        <meter id="storage-gauge" min="0" max="1" value="0" aria-labelledby="storage-title" hidden></meter>
+        <p id="storage-status" role="status">Checking event storage…</p>
+        <p>Event segments only; excludes the index, backups, and other disk usage.</p>
+      </section>
       <form id="log-filters" class="log-filters">
         <label>Client endpoint<input id="log-endpoint" type="search" maxlength="255" placeholder="IP or port"></label>
         <label>Target hostname (SNI)<input id="log-target" type="search" maxlength="253" placeholder="Hostname"></label>

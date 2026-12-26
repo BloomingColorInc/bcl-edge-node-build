@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "app-gateway/audit/collector.py"
@@ -64,15 +66,61 @@ class CollectorTests(unittest.TestCase):
     def test_capacity_rotation_and_expiry(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            store = collector.Store(path, max_bytes=collector.STATUS_RESERVE + 300, retention=60)
+            store = collector.Store(path, max_bytes=collector.STATUS_RESERVE + 300)
             now = time.time()
             for index in range(20):
                 store.append({"event": "x" * 25, "index": index}, now)
                 self.assertLessEqual(sum(p.stat().st_size for p in path.iterdir()), 300)
             self.assertGreater(store.trimmed, 0)
             store.close()
-            store.maintain(now + 61)
+            retained = [json.loads(line)["index"] for segment in sorted(path.iterdir())
+                        for line in segment.read_text().splitlines()]
+            self.assertGreater(retained[0], 0)
+            self.assertEqual(retained[-1], 19)
+            self.assertEqual(store.total_size, sum(p.stat().st_size for p in path.iterdir()))
+            store.maintain(now + 400 * 24 * 60 * 60)
             self.assertEqual(list(path.iterdir()), [])
+
+    def test_calendar_retention_uses_last_segment_write(self):
+        for current, expected in (
+            ("2025-03-31T12:34:56+00:00", "2024-02-29T12:34:56+00:00"),
+            ("2024-03-31T12:34:56+00:00", "2023-02-28T12:34:56+00:00"),
+            ("2025-01-15T12:34:56+00:00", "2023-12-15T12:34:56+00:00"),
+        ):
+            with self.subTest(current=current):
+                self.assertEqual(collector.retention_cutoff(datetime.fromisoformat(current).timestamp()),
+                                 datetime.fromisoformat(expected).timestamp())
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            now = datetime(2025, 3, 31, 12, 34, 56, tzinfo=timezone.utc).timestamp()
+            cutoff = collector.retention_cutoff(now)
+            segments = []
+            for index, last_write in enumerate((cutoff - 1, cutoff, cutoff + 1)):
+                started = int((cutoff - 3600 + index) * 1e9)
+                segment = path / f"events-{started:020d}.jsonl"
+                segment.write_text(json.dumps({"time": last_write, "type": "accepted"}) + "\n")
+                os.utime(segment, (last_write, last_write))
+                segments.append(segment)
+            collector.Indexer(path).build({}, once=True)
+            collector.Store(path).maintain(now)
+            self.assertFalse(segments[0].exists())
+            self.assertTrue(segments[1].exists())
+            self.assertTrue(segments[2].exists())
+            collector.Indexer(path).build({}, once=True)
+            with closing(sqlite3.connect(path / "index/events.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 2)
+
+    def test_time_rotation_preserves_daily_segments(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            store = collector.Store(path)
+            now = time.time()
+            store.append({"event": "first"}, now)
+            store.append({"event": "second"}, now + collector.SEGMENT_SECONDS - 1)
+            self.assertEqual(len(store.segments()), 1)
+            store.append({"event": "third"}, now + collector.SEGMENT_SECONDS + 1)
+            store.close()
+            self.assertEqual(len(store.segments()), 2)
 
     def test_collection_does_not_scan_segments_for_each_event(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -165,6 +213,8 @@ class CollectorTests(unittest.TestCase):
                 self.assertGreaterEqual(status["updated"], heartbeat_sent + 4)
                 self.assertEqual(status["collector_dropped"], 1)
                 self.assertIn("simulated disk full", status["error"])
+                self.assertEqual(status["storage"], {"used_bytes": 0,
+                                 "limit_bytes": collector.MAX_BYTES - collector.STATUS_RESERVE})
                 self.assertEqual(status["gateway_metrics"]["upload_bytes"], 123)
                 self.assertEqual(status["gateway_metrics"]["instance"], "1")
             finally:

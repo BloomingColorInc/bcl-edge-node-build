@@ -993,10 +993,12 @@ numbered navigation, and case-insensitive substring filters for client endpoint 
 date-times use the browser's local time and include the entire selected through-second. **Latest** refreshes the snapshot; subsequent pages
 remain anchored to it, although retention can remove older entries while browsing.
 
-The collector periodically removes event segments after approximately seven days, subject to an **8 GiB
-event-storage cap** and an 8,192-segment limit. Oldest segments are deleted first as needed, and hourly segment
-rotation can remove records before seven days. The cap reserves space for status files but does not include Docker container logs, backups,
-filesystem overhead, or copies outside this directory. Monitor free disk separately. Logs are stored under the
+The collector targets 13 calendar months of connection events, deleting segments when their last write is older
+than that cutoff. Segments rotate after 24 hours or 16 MiB, so some older events may remain until their entire
+segment expires. Retention is best effort: the **8 GiB event-storage cap** and 8,192-segment limit can cause
+oldest segments to be deleted sooner. Previously deleted events cannot be recovered. The cap reserves space for
+status files but does not include Docker container logs, backups, filesystem overhead, or copies outside this
+directory. Monitor free disk separately. Logs are stored under the
 git-ignored `app-gateway/audit-private/`; gateway or dashboard removal does not delete them.
 
 The collector also maintains a separate SQLite index under `app-gateway/audit-private/data/index/`. It backfills
@@ -1007,6 +1009,8 @@ same sensitive endpoint and hostname data as the logs. Expired segments are remo
 secure deletion is enabled. Index errors, including a full index, are reported by the collector and dashboard;
 logging continues independently. After upgrading, rebuild and redeploy both the gateway collector and dashboard
 using the commands in the manual setup above. Gateway redeployment interrupts connections.
+The Connections tab's storage gauge reports event-segment bytes against the event-storage cap; it excludes the
+index, backups, and other filesystem usage. An unavailable or stale collector does not show a usage value.
 Before rolling back to a collector version without indexing, stop the collector and move the `index` directory
 outside the audit data directory; older collectors reject unexpected entries there. Protect or securely dispose
 of the moved index according to the same retention policy as the connection logs.

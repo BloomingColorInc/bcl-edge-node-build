@@ -784,6 +784,24 @@ def audit_snapshot(directory, enabled, before=None, include_events=True):
     return {"enabled": True, "events": events, "next": cursor, "warnings": warnings, "status": status}
 
 
+def audit_storage(directory, enabled):
+    if not enabled:
+        return {"available": False, "reason": "Connection logging is not enabled."}
+    status = audit_snapshot(directory, enabled, include_events=False).get("status")
+    if not isinstance(status, dict):
+        return {"available": False, "reason": "Collector status is unavailable."}
+    updated = status.get("updated")
+    if type(updated) not in (int, float) or not 0 <= time.time() - updated <= 20:
+        return {"available": False, "reason": "Collector status is stale or invalid."}
+    storage = status.get("storage")
+    if not isinstance(storage, dict):
+        return {"available": False, "reason": "Collector does not report storage usage; rebuild and redeploy it."}
+    used, limit = storage.get("used_bytes"), storage.get("limit_bytes")
+    if type(used) is not int or type(limit) is not int or not 0 <= used <= limit or limit <= 0:
+        return {"available": False, "reason": "Collector storage usage is invalid."}
+    return {"available": True, "used_bytes": used, "limit_bytes": limit}
+
+
 def indexed_audit_page(directory, query):
     allowed = {"page", "page_size", "endpoint", "target", "start", "end", "anchor"}
     if set(query) - allowed or any(len(values) != 1 for values in query.values()):
@@ -876,6 +894,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if self.path == "/api/metrics":
             data = json.dumps(self.sampler.snapshot(), allow_nan=False).encode()
+            content_type = "application/json"
+        elif self.path == "/api/connection-storage":
+            data = json.dumps(audit_storage(AUDIT_DIR, AUDIT_ENABLED), allow_nan=False).encode()
             content_type = "application/json"
         elif url.path in {"/api/health-history", "/api/alerts"}:
             try:
