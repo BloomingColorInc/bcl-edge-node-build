@@ -713,7 +713,8 @@ gateway rates with interface RX/TX on one scale; separate charts share time alig
 NetBird graphs show all traffic on `NETBIRD_INTERFACE` (default `wt0`), not just gateway traffic. Gateway-container
 CPU and throttling indicators require cgroup v2; 100% CPU means one core. These observations help investigate
 bottlenecks but cannot alone attribute them to Caddy, NetBird, clients, or AWS.
-The header and footer remain visible while the dashboard content scrolls.
+The header and footer remain visible while the dashboard content scrolls. The footer displays the dashboard
+release version; update it in `app-gateway/dashboard/index.html` for each release and rebuild/redeploy the dashboard.
 The **Overview**, **App Health**, **Connections**, and **Deployment** tabs reduce scrolling; Overview is selected
 by default. Background updates continue across tabs, and connection filters/pages are preserved while switching.
 Use Left/Right arrows, Home, and End to navigate the tabs; the tab bar wraps on small screens.
