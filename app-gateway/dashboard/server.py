@@ -13,6 +13,7 @@ import socketserver
 import ssl
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from collections import deque
@@ -41,6 +42,8 @@ ASSETS = {
 
 HEALTH_INTERVAL = 60
 HEALTH_TIMEOUT = 3
+HEALTH_HISTORY_RETENTION = 30 * 24 * 60 * 60
+HEALTH_HISTORY_LIMIT = 100
 DEFAULT_HEALTH_STATUSES = tuple(range(200, 400)) + (401, 403)
 
 
@@ -57,8 +60,82 @@ def enabled_hostnames(value):
     return names
 
 
+class HealthHistory:
+    def __init__(self, path):
+        self.path = path
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS state (
+                hostname TEXT PRIMARY KEY, path TEXT NOT NULL, status TEXT NOT NULL,
+                since REAL NOT NULL, checked REAL NOT NULL, pending REAL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, hostname TEXT NOT NULL, path TEXT NOT NULL,
+                time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS events_time ON events(time DESC, id DESC)")
+            for hostname, path, status, since, checked in db.execute(
+                "SELECT hostname, path, status, since, checked FROM state WHERE status != 'unknown'"
+            ).fetchall():
+                duration = max(0, checked - since) if status == "failed" else None
+                db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
+                           (hostname, path, checked, "unknown", duration, "Monitoring interrupted"))
+            db.execute("UPDATE state SET status = 'unknown', since = checked, pending = NULL")
+
+    def update(self, results):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for item in results:
+                hostname, path, checked = item["hostname"], item["path"], item["checked"]
+                state = db.execute("SELECT path,status,since,checked,pending FROM state WHERE hostname = ?",
+                                   (hostname,)).fetchone()
+                if state:
+                    old_path, status, since, previous, pending = state
+                    if old_path != path or checked < previous or checked - previous > HEALTH_INTERVAL + HEALTH_TIMEOUT + 30:
+                        if status != "unknown":
+                            duration = max(0, previous - since) if status == "failed" else None
+                            db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
+                                       (hostname, old_path, previous, "unknown", duration, "Monitoring gap or probe path changed"))
+                        status, since, pending = "unknown", checked, None
+                else:
+                    status, since, pending = "unknown", checked, None
+                next_status = status
+                transition_time = checked
+                duration = None
+                detail = ""
+                if item["reachable"]:
+                    next_status, pending = "reachable", None
+                    if status == "failed":
+                        duration = max(0, checked - since)
+                        detail = "Recovered"
+                elif status != "failed":
+                    if pending is None:
+                        pending = checked
+                    else:
+                        next_status, transition_time, pending = "failed", pending, None
+                        detail = (item.get("error") or "Probe failed")[:256]
+                if next_status != status:
+                    since = transition_time
+                    db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
+                               (hostname, path, transition_time, next_status, duration, detail))
+                db.execute("""INSERT INTO state(hostname,path,status,since,checked,pending) VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(hostname) DO UPDATE SET path=excluded.path,status=excluded.status,
+                    since=excluded.since,checked=excluded.checked,pending=excluded.pending""",
+                           (hostname, path, next_status, since, checked, pending))
+            db.execute("DELETE FROM events WHERE time < ?", (time.time() - HEALTH_HISTORY_RETENTION,))
+            db.execute("DELETE FROM state WHERE checked < ?", (time.time() - HEALTH_HISTORY_RETENTION,))
+
+    def snapshot(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            states = {hostname: {"status": status, "since": since, "checked": checked}
+                      for hostname, status, since, checked in db.execute(
+                          "SELECT hostname,status,since,checked FROM state")}
+            events = [{"hostname": hostname, "path": path, "time": when, "status": status,
+                       "duration": duration, "detail": detail}
+                      for hostname, path, when, status, duration, detail in db.execute(
+                          "SELECT hostname,path,time,status,duration,detail FROM events ORDER BY time DESC, id DESC LIMIT ?",
+                          (HEALTH_HISTORY_LIMIT,))]
+        return {"states": states, "events": events, "error": None}
+
+
 class HealthChecks:
-    def __init__(self, address, port, hostnames, enabled=False, overrides="{}", cafile=None):
+    def __init__(self, address, port, hostnames, enabled=False, overrides="{}", cafile=None, history_path=None):
         self.address = str(ipaddress.IPv4Address(address))
         self.port = int(port)
         if not 1 <= self.port <= 65535:
@@ -84,6 +161,22 @@ class HealthChecks:
         self.context = ssl.create_default_context(cafile=cafile) if enabled else None
         self.results = []
         self.lock = threading.Lock()
+        self.history_path = history_path
+        self.history = None
+        self.history_data = {"states": {}, "events": [], "error": None}
+        if self.history_path is not None:
+            self.update_history([])
+
+    def update_history(self, results):
+        try:
+            if self.history is None:
+                self.history = HealthHistory(self.history_path)
+            self.history.update(results)
+            self.history_data = self.history.snapshot()
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Health-check history unavailable: {exc}", file=sys.stderr, flush=True)
+            self.history = None
+            self.history_data = {"states": {}, "events": [], "error": "History storage unavailable; check dashboard logs."}
 
     def probe(self, config):
         hostname, path, statuses = config
@@ -142,17 +235,24 @@ class HealthChecks:
             results = list(pool.map(self.probe, self.probes))
         with self.lock:
             self.results = results
+            if self.history_path is not None:
+                self.update_history(results)
 
     def snapshot(self):
         with self.lock:
             results = [dict(item) for item in self.results]
+            history = self.history_data
         return {"enabled": self.enabled, "interval_seconds": HEALTH_INTERVAL,
                 "timeout_seconds": HEALTH_TIMEOUT, "hostnames": [item[0] for item in self.probes],
-                "results": results}
+                "results": results, "history": history}
 
     def run(self):
-        while self.enabled:
-            self.check()
+        while True:
+            if self.enabled:
+                self.check()
+            elif self.history_path is not None:
+                with self.lock:
+                    self.update_history([])
             time.sleep(HEALTH_INTERVAL)
 
 
@@ -622,6 +722,7 @@ def prepare_socket(path):
 
 
 def main():
+    os.umask(0o077)
     sampler = Sampler(
         os.environ["GATEWAY_LISTEN_IP"], os.environ["GATEWAY_LISTEN_PORT"], os.environ["GATEWAY_INTERFACE"],
         site_code=os.environ.get("DASHBOARD_SITE_CODE", ""),
@@ -646,13 +747,13 @@ def main():
         "pids_limit": os.environ.get("DASHBOARD_GATEWAY_PIDS_LIMIT") or None,
     }
     prepare_socket(SOCKET_PATH)
-    os.umask(0o077)
     Handler.sampler = sampler
     with Server(str(SOCKET_PATH), Handler) as server:
+        sampler.health.history_path = SOCKET_PATH.parent / "health-history.sqlite3"
+        sampler.health.update_history([])
         sampler.sample()
         threading.Thread(target=sampler.run, daemon=True).start()
-        if sampler.health.enabled:
-            threading.Thread(target=sampler.health.run, daemon=True).start()
+        threading.Thread(target=sampler.health.run, daemon=True).start()
         server.serve_forever()
 
 

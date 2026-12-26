@@ -37,6 +37,114 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_health_history_confirms_failures_recovers_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            now = time.time()
+            history = dashboard.HealthHistory(path)
+
+            def sample(offset, reachable, hostname="app.test.invalid"):
+                return {"hostname": hostname, "path": "/", "checked": now + offset,
+                        "reachable": reachable, "error": None if reachable else "HTTP 503"}
+
+            history.update([sample(0, True), sample(0, True, "other.test.invalid")])
+            history.update([sample(60, False)])
+            self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "reachable")
+            history.update([sample(120, True)])
+            self.assertFalse(any(event["status"] == "failed" for event in history.snapshot()["events"]))
+            history.update([sample(180, False)])
+            history.update([sample(240, False)])
+            snapshot = history.snapshot()
+            self.assertEqual(snapshot["states"]["app.test.invalid"]["since"], now + 180)
+            self.assertEqual(snapshot["states"]["other.test.invalid"]["status"], "reachable")
+            history.update([sample(300, True)])
+            recovery = history.snapshot()["events"][0]
+            self.assertEqual((recovery["status"], recovery["duration"]), ("reachable", 120))
+            history.update([sample(360, False)])
+            history.update([sample(420, False)])
+            reopened = dashboard.HealthHistory(path)
+            snapshot = reopened.snapshot()
+            self.assertEqual(snapshot["states"]["app.test.invalid"]["status"], "unknown")
+            interruption = next(event for event in snapshot["events"] if event["hostname"] == "app.test.invalid")
+            self.assertEqual((interruption["status"], interruption["duration"], interruption["time"]),
+                             ("unknown", 60, now + 420))
+            reopened.update([sample(900, True)])
+            self.assertIsNone(reopened.snapshot()["events"][0]["duration"])
+
+    def test_health_history_gaps_retention_and_storage_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            now = time.time()
+            history = dashboard.HealthHistory(path)
+
+            def sample(when, reachable):
+                return {"hostname": "app.test.invalid", "path": "/", "checked": when,
+                        "reachable": reachable, "error": "failed"}
+
+            history.update([sample(now, False)])
+            history.update([sample(now + 60, False)])
+            history.update([sample(now + 400, True)])
+            events = history.snapshot()["events"]
+            self.assertEqual([event["status"] for event in events[:3]], ["reachable", "unknown", "failed"])
+            self.assertEqual(events[1]["duration"], 60)
+            self.assertIsNone(events[0]["duration"])
+            changed_path = {**sample(now + 460, False), "path": "/ready"}
+            history.update([changed_path])
+            self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "unknown")
+            history.update([{**sample(now + 520, False), "path": "/ready"}])
+            self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "failed")
+            with mock.patch.object(dashboard.time, "time", return_value=now + dashboard.HEALTH_HISTORY_RETENTION + 600):
+                history.update([])
+            self.assertEqual(history.snapshot()["events"], [])
+            missing = Path(directory) / "missing"
+            with mock.patch("sys.stderr"):
+                checks = dashboard.HealthChecks("127.0.0.1", 443, ["app.test.invalid"], enabled=True,
+                                                 history_path=missing / "db")
+            self.assertIn("unavailable", checks.snapshot()["history"]["error"])
+            missing.mkdir()
+            with mock.patch.object(checks, "probe", return_value=sample(now, True)):
+                checks.check()
+            self.assertTrue(checks.snapshot()["results"][0]["reachable"])
+            self.assertIsNone(checks.snapshot()["history"]["error"])
+            checks.enabled = False
+            with (mock.patch.object(checks, "update_history") as maintenance,
+                  mock.patch.object(dashboard.time, "sleep", side_effect=RuntimeError("stop")),
+                  self.assertRaisesRegex(RuntimeError, "stop")):
+                checks.run()
+            maintenance.assert_called_once_with([])
+
+    def test_health_history_snapshot_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            now = time.time()
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO events(hostname,path,time,status,detail) VALUES(?,?,?,?,?)",
+                               [("app.test.invalid", "/", now + index, "reachable", "") for index in range(110)])
+            events = history.snapshot()["events"]
+            self.assertEqual(len(events), 100)
+            self.assertEqual((events[0]["time"], events[-1]["time"]), (now + 109, now + 10))
+
+    def test_existing_dashboard_does_not_interrupt_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "health-history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            history.update([{"hostname": "app.test.invalid", "path": "/", "checked": time.time(),
+                             "reachable": True, "error": None}])
+            with socket.socket(socket.AF_UNIX) as active:
+                active.bind(str(root / "metrics.sock"))
+                active.listen()
+                with (mock.patch.object(dashboard, "SOCKET_PATH", root / "metrics.sock"),
+                      mock.patch.object(dashboard.os, "umask"),
+                      mock.patch.dict(dashboard.os.environ, {
+                          "GATEWAY_LISTEN_IP": "127.0.0.1", "GATEWAY_LISTEN_PORT": "8080",
+                          "GATEWAY_INTERFACE": "lo",
+                      }, clear=True),
+                      self.assertRaisesRegex(RuntimeError, "already active")):
+                    dashboard.main()
+            self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "reachable")
+
     def test_dashboard_tabs_have_accessible_panel_relationships(self):
         class Tabs(HTMLParser):
             def __init__(self):
@@ -229,6 +337,7 @@ class MetricsTests(unittest.TestCase):
         with (
             mock.patch.dict(dashboard.os.environ, environment, clear=True),
             mock.patch.object(dashboard, "Sampler") as sampler,
+            mock.patch.object(dashboard, "HealthChecks"),
             mock.patch.object(dashboard, "prepare_socket"),
             mock.patch.object(dashboard.os, "umask"),
             mock.patch.object(dashboard, "Server"),

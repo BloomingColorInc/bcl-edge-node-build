@@ -684,6 +684,9 @@ Opt-in per-app reachability checks send a verified HTTPS `GET /` through the con
 authenticated functionality. The default expected responses are 2xx/3xx/401/403; per-app paths and statuses can
 be overridden. Enable them with dashboard menu **14 — Enable per-app health checks**. System CAs are used by
 default; an optional application CA bundle is mounted read-only. Probes contribute to gateway traffic and logs.
+The App Health tab retains 30 days of status changes across dashboard redeployments and shows the latest 100.
+An outage is confirmed after two consecutive failures; recovery needs one successful probe. Durations are
+probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.
 Deployment information distinguishes desired settings captured during dashboard deployment from fresh
 gateway-reported Caddy version, build/Layer 4 revisions, uptime, and startup hostnames/upstream/resource limits.
 Running information requires an updated audit-enabled gateway; it is explicitly unavailable otherwise.

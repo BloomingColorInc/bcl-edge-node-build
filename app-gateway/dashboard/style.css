@@ -100,6 +100,7 @@ canvas { width: 100%; height: 220px; display: block; margin: 1rem 0; }
 .app-health .good { color: var(--normal); }
 .app-health .bad { color: var(--error); }
 .app-health .unknown { color: var(--warning); }
+.health-history-heading { margin-top: 1.5rem; }
 .log-heading { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
 .log-controls, .log-filters { display: flex; flex-wrap: wrap; gap: .5rem; }
 .log-controls button, .log-filters button, .log-filters input, .log-filters select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .35rem; padding: .5rem .7rem; font: inherit; }

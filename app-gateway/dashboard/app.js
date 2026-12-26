@@ -190,6 +190,7 @@ function renderHealth(checks, stale) {
     ? `GET probes every ${checks.interval_seconds}s · ${checks.timeout_seconds}s deadline · probes contribute to gateway traffic and logs`
     : "Disabled. Enable per-app health checks using dashboard menu item 14.";
   const results = new Map((checks.results || []).map(item => [item.hostname, item]));
+  const history = checks.history || {states: {}, events: [], error: "Health history unavailable."};
   for (const hostname of checks.hostnames || []) {
     const item = results.get(hostname);
     const outdated = stale || !item || Date.now() / 1000 - item.checked > checks.interval_seconds + 30;
@@ -197,6 +198,7 @@ function renderHealth(checks, stale) {
     const status = !checks.enabled ? "Disabled" : outdated ? "Unknown / stale" : item.reachable ? "Reachable" : "Failed";
     const values = [hostname + (item ? ` ${item.path}` : ""), status, outdated ? "—" : item.http_status ?? "—",
       outdated ? "—" : `${item.latency_ms} ms`, item ? new Date(item.checked * 1000).toLocaleString() : "Not checked",
+      history.states[hostname] ? `${history.states[hostname].status} · ${new Date(history.states[hostname].since * 1000).toLocaleString()}` : "Unavailable",
       outdated || !item.certificate_expires ? "—" : new Date(item.certificate_expires * 1000).toLocaleDateString(),
       outdated ? "Waiting for a fresh check" : item.error || "Expected HTTP response; certificate verified"];
     values.forEach((value, index) => {
@@ -206,6 +208,25 @@ function renderHealth(checks, stale) {
       row.appendChild(cell);
     });
     body.appendChild(row);
+  }
+  byId("health-history-status").textContent = history.error ||
+    "Last 100 changes within 30 days. Times and durations are probe-based estimates; monitoring gaps are unknown.";
+  const events = byId("health-history-events");
+  events.replaceChildren();
+  for (const event of history.events) {
+    const row = document.createElement("tr");
+    const state = history.states[event.hostname];
+    const ongoing = event.status === "failed" && state?.status === "failed" && state.since === event.time;
+    const seconds = ongoing ? state.checked - state.since : event.duration;
+    const duration = Number.isFinite(seconds)
+      ? `${Math.round(seconds)} seconds${ongoing ? " observed so far" : event.status === "unknown" ? " observed before gap" : " (estimate)"}` : "—";
+    for (const value of [new Date(event.time * 1000).toLocaleString(), `${event.hostname} ${event.path}`,
+      event.status, duration, event.detail || "—"]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    events.appendChild(row);
   }
 }
 
@@ -275,6 +296,8 @@ async function refresh() {
     byId("deployment-status").textContent = "Deployment information unavailable";
     byId("app-health-results").replaceChildren();
     byId("app-health-status").textContent = "Health-check results unavailable";
+    byId("health-history-events").replaceChildren();
+    byId("health-history-status").textContent = "Health-check history unavailable";
   }
 }
 

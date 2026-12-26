@@ -805,6 +805,19 @@ credentials/cookies and contribute to gateway counters and connection logs.
 2xx, 3xx, 401, and 403 are expected by default. “Reachable” means an expected HTTP response with a verified
 certificate, not authenticated app functionality; a redirect's destination is not checked. The table shows HTTP
 status, latency, last check, certificate expiry, and explicit TLS/network/status failures or stale results.
+The latest probe result can show a failure immediately; history confirms an outage only after two consecutive
+failed probes, beginning at the first failure. One successful probe records recovery. The tab shows the last
+history status change, the latest 100 changes from the past 30 days, and probe-based outage durations.
+Restart, probe gaps, and path changes interrupt the observed interval and are marked unknown at the last
+check; time without monitoring is never included in the duration. Actual start and recovery times can differ
+from probe timestamps. A single failure followed by a success does not create an outage.
+
+History is stored in `app-gateway/dashboard-private/socket/health-history.sqlite3` on the existing private
+dashboard socket mount and survives dashboard restarts and redeployments. It contains hostnames, probe paths,
+timestamps, and failure details; protect and back it up accordingly. Entries older than 30 days are removed
+when the dashboard starts or during its approximately minute-by-minute history maintenance, even when probes are
+disabled. Storage errors appear in the App Health tab and dashboard
+logs while current probes continue. No alerts or external notifications are sent.
 For more meaningful checks, configure safe app-specific paths and expected statuses in `app-gateway/dashboard.env`:
 
 ```dotenv
