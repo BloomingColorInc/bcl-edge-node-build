@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only listener and network-interface metrics served on a Unix socket."""
 
+import calendar
 import errno
 import ipaddress
 import json
@@ -19,6 +20,7 @@ import time
 from collections import deque
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
@@ -42,9 +44,17 @@ ASSETS = {
 
 HEALTH_INTERVAL = 60
 HEALTH_TIMEOUT = 3
-HEALTH_HISTORY_RETENTION = 30 * 24 * 60 * 60
+HEALTH_HISTORY_MONTHS = 13
 HEALTH_HISTORY_LIMIT = 100
 DEFAULT_HEALTH_STATUSES = tuple(range(200, 400)) + (401, 403)
+
+
+def health_history_cutoff(now):
+    current = datetime.fromtimestamp(now, timezone.utc)
+    year, month = divmod(current.year * 12 + current.month - 1 - HEALTH_HISTORY_MONTHS, 12)
+    month += 1
+    day = min(current.day, calendar.monthrange(year, month)[1])
+    return current.replace(year=year, month=month, day=day).timestamp()
 
 
 def enabled_hostnames(value):
@@ -64,13 +74,27 @@ class HealthHistory:
     def __init__(self, path):
         self.path = path
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS state (
                 hostname TEXT PRIMARY KEY, path TEXT NOT NULL, status TEXT NOT NULL,
                 since REAL NOT NULL, checked REAL NOT NULL, pending REAL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY, hostname TEXT NOT NULL, path TEXT NOT NULL,
-                time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
+            schema = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
+            if schema and "AUTOINCREMENT" not in schema[0].upper():
+                columns = [column[1] for column in db.execute("PRAGMA table_info(events)")]
+                if columns != ["id", "hostname", "path", "time", "status", "duration", "detail"]:
+                    raise sqlite3.DatabaseError("Unsupported health history schema")
+                db.execute("""CREATE TABLE events_migration (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, hostname TEXT NOT NULL, path TEXT NOT NULL,
+                    time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
+                db.execute("INSERT INTO events_migration SELECT id,hostname,path,time,status,duration,detail FROM events")
+                db.execute("DROP TABLE events")
+                db.execute("ALTER TABLE events_migration RENAME TO events")
+            elif not schema:
+                db.execute("""CREATE TABLE events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, hostname TEXT NOT NULL, path TEXT NOT NULL,
+                    time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS events_time ON events(time DESC, id DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS events_hostname ON events(hostname)")
             for hostname, path, status, since, checked in db.execute(
                 "SELECT hostname, path, status, since, checked FROM state WHERE status != 'unknown'"
             ).fetchall():
@@ -118,8 +142,9 @@ class HealthHistory:
                     ON CONFLICT(hostname) DO UPDATE SET path=excluded.path,status=excluded.status,
                     since=excluded.since,checked=excluded.checked,pending=excluded.pending""",
                            (hostname, path, next_status, since, checked, pending))
-            db.execute("DELETE FROM events WHERE time < ?", (time.time() - HEALTH_HISTORY_RETENTION,))
-            db.execute("DELETE FROM state WHERE checked < ?", (time.time() - HEALTH_HISTORY_RETENTION,))
+            cutoff = health_history_cutoff(time.time())
+            db.execute("DELETE FROM events WHERE time < ?", (cutoff,))
+            db.execute("DELETE FROM state WHERE checked < ?", (cutoff,))
 
     def snapshot(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -132,6 +157,74 @@ class HealthHistory:
                           "SELECT hostname,path,time,status,duration,detail FROM events ORDER BY time DESC, id DESC LIMIT ?",
                           (HEALTH_HISTORY_LIMIT,))]
         return {"states": states, "events": events, "error": None}
+
+    def page(self, query):
+        allowed = {"page", "page_size", "hostname", "status", "start", "end", "anchor"}
+        if set(query) - allowed or any(len(values) != 1 for values in query.values()):
+            raise ValueError("Invalid health history query")
+        values = {key: items[0] for key, items in query.items()}
+        if not re.fullmatch(r"[1-9]\d{0,6}", values.get("page", "1")):
+            raise ValueError("Invalid page")
+        page = int(values.get("page", "1"))
+        if values.get("page_size", "25") not in {"25", "50", "100"}:
+            raise ValueError("Invalid page size")
+        size = int(values.get("page_size", "25"))
+        hostname = values.get("hostname", "")
+        status = values.get("status", "")
+        if len(hostname) > 253 or any(ord(char) < 32 for char in hostname):
+            raise ValueError("Invalid hostname filter")
+        if status not in {"", "failed", "reachable", "unknown"}:
+            raise ValueError("Invalid change filter")
+        dates = []
+        for key in ("start", "end"):
+            try:
+                value = float(values[key]) if values.get(key) else None
+            except ValueError:
+                raise ValueError("Invalid timestamp") from None
+            if value is not None and (not math.isfinite(value) or not 0 <= value <= 253402300800):
+                raise ValueError("Invalid timestamp")
+            dates.append(value)
+        if dates[0] is not None and dates[1] is not None and dates[0] > dates[1]:
+            raise ValueError("Invalid time range")
+        anchor = values.get("anchor")
+        if anchor is not None and (not re.fullmatch(r"0|[1-9]\d{0,18}", anchor) or int(anchor) > 2**63 - 1):
+            raise ValueError("Invalid history anchor")
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if anchor is None:
+                anchor = str(db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0])
+            clauses, params = ["id <= ?"], [int(anchor)]
+            for column, value in (("hostname", hostname), ("status", status)):
+                if value:
+                    clauses.append(f"{column} = ?")
+                    params.append(value)
+            for operator, value in zip((">=", "<"), dates):
+                if value is not None:
+                    clauses.append(f"time {operator} ?")
+                    params.append(value)
+            where = " WHERE " + " AND ".join(clauses)
+            total = db.execute("SELECT count(*) FROM events" + where, params).fetchone()[0]
+            pages = max(1, (total + size - 1) // size)
+            page = min(page, pages)
+            rows = db.execute(
+                "SELECT hostname,path,time,status,duration,detail FROM events" + where +
+                " ORDER BY time DESC,id DESC LIMIT ? OFFSET ?", (*params, size, (page - 1) * size)
+            ).fetchall()
+            apps = [row[0] for row in db.execute("SELECT DISTINCT hostname FROM events WHERE id <= ? ORDER BY hostname",
+                                                 (int(anchor),))]
+            names = list({row[0] for row in rows})
+            states = {}
+            if names:
+                placeholders = ",".join("?" for _ in names)
+                states = {name: {"status": state, "since": since, "checked": checked}
+                          for name, state, since, checked in db.execute(
+                              "SELECT hostname,status,since,checked FROM state WHERE hostname IN (" + placeholders + ")",
+                              names)}
+        events = [dict(zip(("hostname", "path", "time", "status", "duration", "detail"), row)) for row in rows]
+        return {"events": events, "states": states, "apps": apps, "total": total,
+                "page": page, "pages": pages, "anchor": anchor}
 
 
 class HealthChecks:
@@ -664,6 +757,24 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if self.path == "/api/metrics":
             data = json.dumps(self.sampler.snapshot(), allow_nan=False).encode()
+            content_type = "application/json"
+        elif url.path == "/api/health-history":
+            try:
+                checks = self.sampler.health
+                if checks is None:
+                    raise sqlite3.DatabaseError("Health history is not configured")
+                with checks.lock:
+                    history = checks.history
+                if history is None:
+                    raise sqlite3.DatabaseError("Health history is unavailable")
+                data = json.dumps(history.page(parse_qs(url.query, keep_blank_values=True)), allow_nan=False).encode()
+            except (ValueError, UnicodeError):
+                self.send_error(400, "Invalid health history query")
+                return
+            except (OSError, sqlite3.Error) as exc:
+                self.log_error("Health history query unavailable: %s", exc)
+                self.send_error(503, "Health history unavailable")
+                return
             content_type = "application/json"
         elif url.path == "/api/connections":
             query = parse_qs(url.query, keep_blank_values=True)

@@ -7,6 +7,10 @@ let logPage = 1;
 let logAnchor = null;
 let logFilters = {page_size: "25"};
 let logRequest = null;
+let healthPage = 1;
+let healthAnchor = null;
+let healthFilters = {page_size: "25"};
+let healthRequest = null;
 
 const dashboardTabs = Array.from(byId("dashboard-tabs").querySelectorAll('[role="tab"]'));
 
@@ -206,7 +210,6 @@ function renderHealth(checks, stale) {
     ? `GET probes every ${checks.interval_seconds}s · ${checks.timeout_seconds}s deadline · probes contribute to gateway traffic and logs`
     : "Disabled. Enable per-app health checks using dashboard menu item 14.";
   const results = new Map((checks.results || []).map(item => [item.hostname, item]));
-  const history = checks.history || {states: {}, events: [], error: "Health history unavailable."};
   const now = Date.now() / 1000;
   for (const hostname of checks.hostnames || []) {
     const item = results.get(hostname);
@@ -227,8 +230,9 @@ function renderHealth(checks, stale) {
     });
     body.appendChild(row);
   }
-  byId("health-history-status").textContent = history.error ||
-    "Last 100 changes within 30 days. Times and durations are probe-based estimates; monitoring gaps are unknown.";
+}
+
+function renderHealthHistory(history) {
   const events = byId("health-history-events");
   events.replaceChildren();
   for (const event of history.events) {
@@ -314,13 +318,11 @@ async function refresh() {
     byId("deployment-status").textContent = "Deployment information unavailable";
     byId("app-health-results").replaceChildren();
     byId("app-health-status").textContent = "Health-check results unavailable";
-    byId("health-history-events").replaceChildren();
-    byId("health-history-status").textContent = "Health-check history unavailable";
   }
 }
 
-function renderLogPages(page, pages) {
-  const nav = byId("log-pagination");
+function renderPages(id, page, pages, refreshPage) {
+  const nav = byId(id);
   nav.replaceChildren();
   if (pages <= 1) return;
   const button = (label, destination, current = false) => {
@@ -330,7 +332,7 @@ function renderLogPages(page, pages) {
     item.disabled = destination < 1 || destination > pages;
     if (current) item.setAttribute("aria-current", "page");
     item.setAttribute("aria-label", current ? `Page ${destination}, current page` : label);
-    item.addEventListener("click", () => refreshLog(destination));
+    item.addEventListener("click", () => refreshPage(destination));
     nav.appendChild(item);
   };
   button("First", 1);
@@ -375,7 +377,7 @@ async function refreshLog(page = 1, useAnchor = true) {
     byId("log-events").replaceChildren(rows);
     logPage = data.page || 1;
     logAnchor = data.anchor || null;
-    renderLogPages(logPage, data.pages || 1);
+    renderPages("log-pagination", logPage, data.pages || 1, refreshLog);
     const first = data.total ? (logPage - 1) * Number(logFilters.page_size) + 1 : 0;
     const last = first ? first + data.events.length - 1 : 0;
     byId("log-status").textContent = !data.enabled
@@ -391,6 +393,84 @@ async function refreshLog(page = 1, useAnchor = true) {
     if (logRequest === request) logRequest = null;
   }
 }
+
+async function refreshHealthHistory(page = 1, useAnchor = true) {
+  if (healthRequest) healthRequest.abort();
+  const request = new AbortController();
+  healthRequest = request;
+  const params = new URLSearchParams({...healthFilters, page: String(page)});
+  if (useAnchor && healthAnchor !== null) params.set("anchor", healthAnchor);
+  try {
+    const response = await fetch(`/api/health-history?${params}`, {cache: "no-store", signal: request.signal});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (healthRequest !== request) return;
+    const select = byId("health-history-app");
+    const selected = select.value;
+    const apps = [...new Set([...data.apps, ...(selected ? [selected] : [])])].sort();
+    const existing = Array.from(select.options).slice(1).map(option => option.value);
+    if (apps.length !== existing.length || apps.some((hostname, index) => hostname !== existing[index])) {
+      const all = document.createElement("option");
+      all.value = "";
+      all.textContent = "All applications";
+      select.replaceChildren(all, ...apps.map(hostname => {
+        const option = document.createElement("option");
+        option.value = hostname;
+        option.textContent = hostname;
+        return option;
+      }));
+      select.value = selected;
+    }
+    renderHealthHistory(data);
+    healthPage = data.page;
+    healthAnchor = data.anchor;
+    renderPages("health-history-pagination", healthPage, data.pages, refreshHealthHistory);
+    const first = data.total ? (healthPage - 1) * Number(healthFilters.page_size) + 1 : 0;
+    const last = first ? first + data.events.length - 1 : 0;
+    byId("health-history-status").textContent =
+      `Showing ${first}–${last} of ${data.total} changes. Page ${healthPage} of ${data.pages}.`;
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    byId("health-history-events").replaceChildren();
+    byId("health-history-pagination").replaceChildren();
+    byId("health-history-status").textContent = `Health history unavailable: ${error.message}. Check dashboard logs.`;
+  } finally {
+    if (healthRequest === request) healthRequest = null;
+  }
+}
+
+function applyHealthFilters() {
+  const start = byId("health-history-start").value;
+  const end = byId("health-history-end").value;
+  byId("health-history-end").setCustomValidity(start && end && new Date(start) > new Date(end)
+    ? "Through time must not be before from time." : "");
+  if (!byId("health-history-filters").reportValidity()) return;
+  healthFilters = {
+    page_size: byId("health-history-size").value,
+    hostname: byId("health-history-app").value,
+    status: byId("health-history-type").value,
+    start: start ? String(new Date(start).getTime() / 1000) : "",
+    end: end ? String(new Date(end).getTime() / 1000 + 1) : "",
+  };
+  healthAnchor = null;
+  healthPage = 1;
+  refreshHealthHistory(1, false);
+}
+
+byId("health-history-filters").addEventListener("submit", event => { event.preventDefault(); applyHealthFilters(); });
+byId("health-history-size").addEventListener("change", applyHealthFilters);
+byId("health-history-reset").addEventListener("click", () => {
+  byId("health-history-filters").reset();
+  byId("health-history-end").setCustomValidity("");
+  applyHealthFilters();
+});
+byId("health-history-end").addEventListener("input", () => byId("health-history-end").setCustomValidity(""));
+byId("health-history-start").addEventListener("input", () => byId("health-history-end").setCustomValidity(""));
+byId("health-history-latest").addEventListener("click", () => {
+  healthPage = 1;
+  healthAnchor = null;
+  refreshHealthHistory(1, false);
+});
 
 function applyLogFilters() {
   const start = byId("log-start").value;
@@ -423,5 +503,7 @@ byId("log-latest").addEventListener("click", () => { logPage = 1; logAnchor = nu
 window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
 refreshLog();
+refreshHealthHistory();
 setInterval(refresh, 5000);
 setInterval(() => { if (logPage === 1 && !logRequest) refreshLog(1, false); }, 5000);
+setInterval(() => { if (healthPage === 1 && !healthRequest) refreshHealthHistory(1, false); }, 60000);

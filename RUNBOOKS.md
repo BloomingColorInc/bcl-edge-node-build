@@ -819,18 +819,25 @@ expired certificate in the chain, without an unverified follow-up connection. If
 obtained or the result is stale, its expiry is unavailable rather than treated as healthy. Thresholds use the
 viewing device's clock, which must be accurate.
 The latest probe result can show a failure immediately; history confirms an outage only after two consecutive
-failed probes, beginning at the first failure. One successful probe records recovery. The tab shows the latest
-100 changes from the past 30 days and probe-based outage durations.
+failed probes, beginning at the first failure. One successful probe records recovery. Recent health changes
+include probe-based outage durations and can be filtered by application, change type, and local date/time range.
+Choose 25, 50, or 100 rows per page; **Latest** returns to the newest changes with the current filters, while
+**Clear** resets the filters. Page one refreshes approximately once a minute; older pages remain anchored against
+new changes, though retention can remove old rows while browsing.
 Restart, probe gaps, and path changes interrupt the observed interval and are marked unknown at the last
 check; time without monitoring is never included in the duration. Actual start and recovery times can differ
 from probe timestamps. A single failure followed by a success does not create an outage.
 
 History is stored in `app-gateway/dashboard-private/socket/health-history.sqlite3` on the existing private
 dashboard socket mount and survives dashboard restarts and redeployments. It contains hostnames, probe paths,
-timestamps, and failure details; protect and back it up accordingly. Entries older than 30 days are removed
-when the dashboard starts or during its approximately minute-by-minute history maintenance, even when probes are
-disabled. Storage errors appear in the App Health tab and dashboard
-logs while current probes continue. No alerts or external notifications are sent.
+timestamps, and failure details; protect and back it up accordingly, and monitor disk usage as longer retention
+requires more space. SQLite may reuse deleted space without returning it to the filesystem. Entries older than
+13 calendar months are removed when the dashboard starts or during its approximately minute-by-minute history
+maintenance, even when probes are disabled. The cutoff is calculated in UTC at the current time of day; if the
+target month lacks that day, it is clamped to the last day of the month. Changes previously deleted under the
+30-day policy cannot be restored by this update. The first startup after this update migrates the existing event
+table transactionally; ensure sufficient free disk space for a temporary copy. Storage errors appear in the App
+Health tab and dashboard logs while current probes continue. No alerts or external notifications are sent.
 
 To configure safe app-specific probe paths and expected statuses without typing FQDNs, run
 `bash scripts/edge-node-ops.sh app-gateway-dashboard menu` as the dashboard owner and select

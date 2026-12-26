@@ -56,9 +56,21 @@
       <p id="app-health-status" role="status">Checking probe configuration…</p>
       <p>Verified HTTPS through the configured gateway listener, with each app's SNI/Host. No redirects followed; reachability is not authenticated app functionality. Results show the latest probe; history confirms an outage after two consecutive failures.</p>
       <div class="log-table"><table><thead><tr><th>Application / path</th><th>Result</th><th>HTTP</th><th>Latency</th><th>Last check</th><th>Certificate expires</th><th>Detail</th></tr></thead><tbody id="app-health-results"></tbody></table></div>
-      <h2 class="health-history-heading">Recent health changes</h2>
+      <div class="log-heading health-history-heading">
+        <div><h2>Recent health changes</h2><p>Probe-based estimates; monitoring gaps are unknown. Retained for 13 calendar months.</p></div>
+        <div class="log-controls"><button id="health-history-latest" type="button">Latest</button></div>
+      </div>
+      <form id="health-history-filters" class="log-filters">
+        <label>Application / hostname<select id="health-history-app"><option value="">All applications</option></select></label>
+        <label>Change type<select id="health-history-type"><option value="">All changes</option><option value="failed">Failed</option><option value="reachable">Reachable</option><option value="unknown">Unknown</option></select></label>
+        <label>From (local time)<input id="health-history-start" type="datetime-local" step="1"></label>
+        <label>Through (local time)<input id="health-history-end" type="datetime-local" step="1"></label>
+        <label>Rows per page<select id="health-history-size"><option>25</option><option>50</option><option>100</option></select></label>
+        <button type="submit">Apply filters</button><button id="health-history-reset" type="button">Clear</button>
+      </form>
       <p id="health-history-status" role="status">Waiting for history</p>
       <div class="log-table"><table><thead><tr><th>Observed</th><th>Application / path</th><th>Change</th><th>Observed outage duration</th><th>Detail</th></tr></thead><tbody id="health-history-events"></tbody></table></div>
+      <nav id="health-history-pagination" class="log-controls log-pagination" aria-label="Health change pages"></nav>
     </section>
     <section id="connections-panel" class="tab-panel card connection-log" role="tabpanel" aria-labelledby="connections-tab" tabindex="0" hidden>
       <div class="log-heading">

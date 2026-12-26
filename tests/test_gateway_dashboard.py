@@ -9,6 +9,7 @@ import time
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import closing
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -93,7 +94,7 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "unknown")
             history.update([{**sample(now + 520, False), "path": "/ready"}])
             self.assertEqual(history.snapshot()["states"]["app.test.invalid"]["status"], "failed")
-            with mock.patch.object(dashboard.time, "time", return_value=now + dashboard.HEALTH_HISTORY_RETENTION + 600):
+            with mock.patch.object(dashboard.time, "time", return_value=now + 450 * 86400):
                 history.update([])
             self.assertEqual(history.snapshot()["events"], [])
             missing = Path(directory) / "missing"
@@ -124,6 +125,104 @@ class MetricsTests(unittest.TestCase):
             events = history.snapshot()["events"]
             self.assertEqual(len(events), 100)
             self.assertEqual((events[0]["time"], events[-1]["time"]), (now + 109, now + 10))
+
+    def test_health_history_calendar_retention_and_disabled_maintenance(self):
+        for current, expected in (
+            ("2025-03-31T12:34:56+00:00", "2024-02-29T12:34:56+00:00"),
+            ("2024-03-31T12:34:56+00:00", "2023-02-28T12:34:56+00:00"),
+            ("2025-01-15T12:34:56+00:00", "2023-12-15T12:34:56+00:00"),
+        ):
+            with self.subTest(current=current):
+                timestamp = datetime.fromisoformat(current).timestamp()
+                cutoff = datetime.fromisoformat(expected).timestamp()
+                self.assertEqual(dashboard.health_history_cutoff(timestamp), cutoff)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            timestamp = datetime(2025, 3, 31, 12, 34, 56, tzinfo=timezone.utc).timestamp()
+            cutoff = dashboard.health_history_cutoff(timestamp)
+            with mock.patch.object(dashboard.time, "time", return_value=timestamp):
+                checks = dashboard.HealthChecks("127.0.0.1", 443, [], history_path=path)
+                with closing(dashboard.sqlite3.connect(path)) as db, db:
+                    db.executemany("INSERT INTO events(hostname,path,time,status,detail) VALUES(?,?,?,?,?)",
+                                   [("app.test", "/", cutoff + offset, "reachable", str(offset))
+                                    for offset in (-1, 0, 1)])
+                with (mock.patch.object(dashboard.time, "sleep", side_effect=RuntimeError("stop")),
+                      self.assertRaisesRegex(RuntimeError, "stop")):
+                    checks.run()
+            self.assertEqual([event["detail"] for event in checks.history.snapshot()["events"]], ["1", "0"])
+
+    def test_health_history_pages_filters_and_anchor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            rows = [(f"app{index % 2}.test", "/", 1000 + index // 2,
+                     ("failed", "reachable", "unknown")[index % 3], str(index)) for index in range(130)]
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO events(hostname,path,time,status,detail) VALUES(?,?,?,?,?)", rows)
+                db.execute("INSERT INTO state VALUES(?,?,?,?,?,?)", ("app1.test", "/", "failed", 1064, 1070, None))
+            first = history.page({"page_size": ["25"]})
+            self.assertEqual((first["total"], first["pages"], first["page"]), (130, 6, 1))
+            self.assertEqual([event["detail"] for event in first["events"][:4]], ["129", "128", "127", "126"])
+            self.assertEqual(first["apps"], ["app0.test", "app1.test"])
+            self.assertEqual(first["states"]["app1.test"]["checked"], 1070)
+            second = history.page({"page": ["2"], "anchor": [first["anchor"]]})
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO events(hostname,path,time,status,detail) VALUES(?,?,?,?,?)",
+                           ("new.test", "/", 9999, "failed", "new"))
+            stable = history.page({"page": ["2"], "anchor": [first["anchor"]]})
+            self.assertEqual(second, stable)
+            self.assertEqual(history.page({})["total"], 131)
+            filtered = history.page({"hostname": ["app1.test"], "status": ["failed"],
+                                     "start": ["1010"], "end": ["1020"], "page_size": ["100"]})
+            expected = [row[4] for row in reversed(rows)
+                        if row[0] == "app1.test" and row[3] == "failed" and 1010 <= row[2] < 1020]
+            self.assertEqual([event["detail"] for event in filtered["events"]], expected)
+            self.assertEqual(history.page({"hostname": ["missing.test"]})["total"], 0)
+            self.assertEqual(history.page({"page": ["999"], "page_size": ["100"]})["page"], 2)
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("DELETE FROM events WHERE time < 1060")
+            expired = history.page({"page": ["6"], "anchor": [first["anchor"]]})
+            self.assertEqual((expired["total"], expired["page"]), (10, 1))
+
+    def test_health_history_migrates_existing_database_without_reusing_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("""CREATE TABLE events (
+                    id INTEGER PRIMARY KEY, hostname TEXT NOT NULL, path TEXT NOT NULL,
+                    time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
+                db.execute("CREATE INDEX events_time ON events(time DESC, id DESC)")
+                db.execute("INSERT INTO events VALUES(42,?,?,?,?,?,?)",
+                           ("app.test", "/", time.time(), "reachable", None, "preserved"))
+                db.execute("INSERT INTO events VALUES(41,?,?,?,?,?,?)",
+                           ("app.test", "/", time.time() - 100 * 86400, "failed", None, "older"))
+            history = dashboard.HealthHistory(path)
+            history.update([])
+            old = history.page({})
+            self.assertEqual((old["anchor"], old["events"][0]["detail"]), ("42", "preserved"))
+            self.assertEqual([event["detail"] for event in old["events"]], ["preserved", "older"])
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("DELETE FROM events")
+                db.execute("INSERT INTO events(hostname,path,time,status,detail) VALUES(?,?,?,?,?)",
+                           ("app.test", "/", time.time(), "failed", "new"))
+            self.assertEqual(history.page({"anchor": [old["anchor"]]})["total"], 0)
+            self.assertEqual(history.page({})["anchor"], "43")
+            self.assertEqual(dashboard.HealthHistory(path).page({})["events"][0]["detail"], "new")
+
+    def test_health_history_query_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            history = dashboard.HealthHistory(Path(directory) / "history.sqlite3")
+            for query in (
+                {"page": ["0"]}, {"page": ["1", "2"]}, {"page_size": ["26"]}, {"status": ["bad"]},
+                {"hostname": ["x" * 254]}, {"hostname": ["x\n"]}, {"start": ["nan"]},
+                {"start": ["2"], "end": ["1"]}, {"anchor": [""]}, {"anchor": [str(2**63)]},
+                {"unknown": ["x"]},
+            ):
+                with self.subTest(query=query), self.assertRaises(ValueError):
+                    history.page(query)
+            history.path.unlink()
+            with self.assertRaises(dashboard.sqlite3.Error):
+                history.page({})
 
     def test_existing_dashboard_does_not_interrupt_history(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -550,6 +649,8 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metrics.sock"
             sampler = dashboard.Sampler("127.0.0.1", 8080, "lo", site_code="LOU")
+            sampler.health = dashboard.HealthChecks("127.0.0.1", 8080, [],
+                                                    history_path=Path(directory) / "history.sqlite3")
             sampler.sample()
             dashboard.Handler.sampler = sampler
             with dashboard.Server(str(path), dashboard.Handler) as server:
@@ -571,6 +672,16 @@ class MetricsTests(unittest.TestCase):
                     self.assertIn(b"200 OK", headers)
                     self.assertEqual(json.loads(body)["listener"], "127.0.0.1:8080")
                     self.assertEqual(json.loads(body)["site_code"], "LOU")
+                    headers, body = request("/api/health-history?page=1")
+                    self.assertIn(b"200 OK", headers)
+                    self.assertEqual(json.loads(body)["total"], 0)
+                    headers, _ = request("/api/health-history?page_size=11")
+                    self.assertIn(b"400", headers)
+                    with mock.patch.object(sampler.health.history, "page", side_effect=dashboard.sqlite3.Error("failed")):
+                        headers, _ = request("/api/health-history")
+                        self.assertIn(b"503", headers)
+                        headers, _ = request("/api/metrics")
+                        self.assertIn(b"200 OK", headers)
                     headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])

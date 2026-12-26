@@ -691,7 +691,9 @@ expected statuses; saving and dashboard deployment are separately confirmed.
 The App Health tab highlights the verified leaf certificate expiring within 30 days in yellow and within 7 days in red.
 Expired certificates fail TLS verification and are reported as such; unavailable or stale results are not treated
 as healthy certificate dates.
-The App Health tab retains 30 days of status changes across dashboard redeployments and shows the latest 100.
+The App Health tab retains 13 calendar months of status changes across dashboard redeployments, with paging and
+application, change-type, and local date/time filters. Changes already deleted under the former 30-day policy
+cannot be recovered by this update.
 An outage is confirmed after two consecutive failures; recovery needs one successful probe. Durations are
 probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.
 Deployment information distinguishes desired settings captured during dashboard deployment from fresh
