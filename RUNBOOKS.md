@@ -812,8 +812,8 @@ expired certificate in the chain, without an unverified follow-up connection. If
 obtained or the result is stale, its expiry is unavailable rather than treated as healthy. Thresholds use the
 viewing device's clock, which must be accurate.
 The latest probe result can show a failure immediately; history confirms an outage only after two consecutive
-failed probes, beginning at the first failure. One successful probe records recovery. The tab shows the last
-history status change, the latest 100 changes from the past 30 days, and probe-based outage durations.
+failed probes, beginning at the first failure. One successful probe records recovery. The tab shows the latest
+100 changes from the past 30 days and probe-based outage durations.
 Restart, probe gaps, and path changes interrupt the observed interval and are marked unknown at the last
 check; time without monitoring is never included in the duration. Actual start and recovery times can differ
 from probe timestamps. A single failure followed by a success does not create an outage.

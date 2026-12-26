@@ -216,14 +216,13 @@ function renderHealth(checks, stale) {
     const status = !checks.enabled ? "Disabled" : outdated ? "Unknown / stale" : item.reachable ? "Reachable" : "Failed";
     const values = [hostname + (item ? ` ${item.path}` : ""), status, outdated ? "—" : item.http_status ?? "—",
       outdated ? "—" : `${item.latency_ms} ms`, item ? new Date(item.checked * 1000).toLocaleString() : "Not checked",
-      history.states[hostname] ? `${history.states[hostname].status} · ${new Date(history.states[hostname].since * 1000).toLocaleString()}` : "Unavailable",
       certificate.text,
       outdated ? "Waiting for a fresh check" : item.error || "Expected HTTP response; certificate verified"];
     values.forEach((value, index) => {
       const cell = document.createElement("td");
       cell.textContent = String(value);
       if (index === 1) cell.className = !checks.enabled || outdated ? "unknown" : item.reachable ? "good" : "bad";
-      if (index === 6) cell.className = certificate.className;
+      if (index === 5) cell.className = certificate.className;
       row.appendChild(cell);
     });
     body.appendChild(row);
