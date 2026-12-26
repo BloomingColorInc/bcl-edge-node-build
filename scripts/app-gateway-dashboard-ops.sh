@@ -36,6 +36,7 @@ Usage: bash scripts/edge-node-ops.sh app-gateway-dashboard COMMAND [OPTIONS]
   validate               Check dashboard files and Compose configuration
   deploy | redeploy      Build and recreate the dashboard containers
   enable-health-checks   Enable verified-TLS per-app checks and redeploy dashboard
+  configure-health-checks  Select apps and edit health-check paths/statuses
   start                  Start existing dashboard containers (no build or recreation)
   stop                   Stop dashboard containers, preserving configuration
   restart                Restart existing dashboard containers
@@ -671,8 +672,8 @@ cmd_enable_health_checks() {
     || die "Run as the configured non-root dashboard owner"
   [[ -n "$(config_value "$REPO_ROOT/app-gateway/gateway.env" APP_GATEWAY_ENABLED_HOSTNAMES)" ]] \
     || die "Health checks require configured enabled application hostnames"
-  printf '%s\n' "Checks send GET / through the gateway every 60 seconds, with verified TLS and no redirects followed."
-  printf '%s\n' "Default reachable statuses: 2xx, 3xx, 401, 403. Configure per-app overrides in dashboard.env if needed."
+  printf '%s\n' "Checks send verified HTTPS GET requests through the gateway every 60 seconds; the default path is /."
+  printf '%s\n' "Default reachable statuses: 2xx, 3xx, 401, 403. Per-app overrides apply; redirects are not followed."
   printf '%s\n' "Probes add traffic and audit events. This redeploys only the dashboard and preserves credentials."
   confirm_action "Enable application health checks and redeploy the dashboard?"
   local backup temporary
@@ -684,6 +685,33 @@ cmd_enable_health_checks() {
   mv -- "$temporary" "$CONFIG_FILE" || die "Could not save health-check configuration"
   printf 'Previous configuration backup: %s\n' "$backup"
   cmd_deploy --yes
+}
+
+cmd_configure_health_checks() {
+  [[ $# -eq 0 && -t 0 ]] || die "Health-check configuration requires an interactive terminal"
+  require_config
+  [[ "$(id -u)" == "$(config_value "$CONFIG_FILE" DASHBOARD_UID)" && EUID -ne 0 ]] \
+    || die "Run as the configured non-root dashboard owner"
+  command -v python3 >/dev/null 2>&1 || die "Python 3 is required to manage health-check settings"
+  [[ -f "$SCRIPT_DIR/dashboard-health-config.py" && -f "$REPO_ROOT/app-gateway/dashboard/server.py" ]] \
+    || die "Health-check configuration helper or dashboard code is missing"
+  local result
+  if python3 "$SCRIPT_DIR/dashboard-health-config.py"; then
+    printf '%s\n' "Existing probe enablement is unchanged. Redeployment resets in-memory dashboard metrics."
+    if [[ "$(config_value "$CONFIG_FILE" DASHBOARD_HEALTH_CHECKS_ENABLED)" == true &&
+          -z "$(config_value "$REPO_ROOT/app-gateway/gateway.env" APP_GATEWAY_ENABLED_HOSTNAMES)" ]]; then
+      printf '%s\n' "WARNING: Health checks are enabled but no gateway apps are configured; enable an app or disable checks before redeploying." >&2
+      return
+    fi
+    if prompt_yes "Rebuild and recreate only the dashboard now?"; then
+      cmd_deploy --yes
+    else
+      printf '%s\n' "Dashboard not deployed; the saved health-check settings remain pending."
+    fi
+  else
+    result=$?
+    [[ "$result" == 2 ]] || die "Health-check configuration did not complete"
+  fi
 }
 
 cmd_show_local_ca() {
@@ -850,7 +878,8 @@ menu() {
       "$(ui_menu_item 12 "Show dashboard CA certificate")" \
       "$(ui_menu_item 13 "Trust a dashboard CA on this workstation")"
     ui_panel "Application Health" "bright_magenta" \
-      "$(ui_menu_item 14 "Enable per-app health checks")"
+      "$(ui_menu_item 14 "Enable per-app health checks")" \
+      "$(ui_menu_item 15 "Configure app health checks")"
     ui_panel "Navigation" "bright_magenta" "b) Back    q) Close dashboard menu"
     read -r -p "Select action > " choice
     case "$choice" in
@@ -868,6 +897,7 @@ menu() {
       12) command=(show-local-ca); action_label="Show Dashboard CA Certificate" ;;
       13) command=(trust-local-ca); action_label="Trust Dashboard CA on This Workstation" ;;
       14) command=(enable-health-checks); action_label="Enable Per-App Health Checks" ;;
+      15) command=(configure-health-checks); action_label="Configure App Health Checks" ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) printf 'WARN: Unknown selection\n' >&2; command=() ;;
@@ -892,6 +922,7 @@ main() {
     logs) cmd_logs "$@" ;;
     enable-logging) cmd_enable_logging "$@" ;;
     enable-health-checks) cmd_enable_health_checks "$@" ;;
+    configure-health-checks) cmd_configure_health_checks "$@" ;;
     enable-local-ca) cmd_enable_local_ca "$@" ;;
     show-local-ca) cmd_show_local_ca "$@" ;;
     trust-local-ca) cmd_trust_local_ca "$@" ;;

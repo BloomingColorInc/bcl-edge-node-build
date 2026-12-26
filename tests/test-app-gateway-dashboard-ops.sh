@@ -4,9 +4,11 @@ set -euo pipefail
 SOURCE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
-mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway/dashboard-private/tls" \
+mkdir -p "$TEST_ROOT/scripts" "$TEST_ROOT/app-gateway/dashboard" "$TEST_ROOT/app-gateway/dashboard-private/tls" \
   "$TEST_ROOT/app-gateway/dashboard-private/socket" "$TEST_ROOT/bin"
 cp "$SOURCE_ROOT/scripts/"{app-gateway-dashboard-ops.sh,app-gateway-ops.sh,edge-node-ops.sh,edge-node-ui.sh} "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/scripts/dashboard-health-config.py" "$TEST_ROOT/scripts/"
+cp "$SOURCE_ROOT/app-gateway/dashboard/server.py" "$TEST_ROOT/app-gateway/dashboard/"
 cp "$SOURCE_ROOT/scripts/trust-gateway-dashboard-ca.sh" "$TEST_ROOT/scripts/"
 touch "$TEST_ROOT/scripts/bootstrap-edge-node.sh"
 cp "$SOURCE_ROOT/docker-compose.gateway-dashboard.yml" "$TEST_ROOT/"
@@ -328,6 +330,34 @@ EOF
     grep -Fxq 'DASHBOARD_HEALTH_CHECKS_ENABLED=true' "$TEST_ROOT/app-gateway/dashboard.env" || fail "probe flag not enabled"
     grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "probe opt-in must recreate dashboard"
     if grep -Fq 'docker-compose.app-gateway.yml' "$MOCK_LOG"; then fail "probe opt-in must not deploy gateway"; fi
+
+    : > "$MOCK_LOG"
+    printf '15\n1\n1\n/ask\n1\n2\n200,403\ns\ny\nn\n\nb\n' | timeout 45 script -qec \
+      "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' menu" /dev/null > "$TEST_ROOT/health-config-output" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/health-config-output"; fail "health-check configuration menu"; }
+    grep -Fq '1) app.test.invalid' "$TEST_ROOT/health-config-output" || fail "health settings must list enabled apps"
+    grep -Fq '"path":"/ask","statuses":[200,403]' "$TEST_ROOT/app-gateway/dashboard.env" || fail "health override not saved"
+    grep -Fxq 'DASHBOARD_HEALTH_CHECKS_ENABLED=true' "$TEST_ROOT/app-gateway/dashboard.env" || fail "health enablement changed"
+    grep -Fq 'Dashboard not deployed' "$TEST_ROOT/health-config-output" || fail "declined deployment not reported"
+    if grep -Fq 'up -d --build' "$MOCK_LOG"; then fail "declined health settings deployment must not run Compose up"; fi
+    [[ "$(stat -c %a "$TEST_ROOT/app-gateway/dashboard.env")" == 600 ]] || fail "health settings file mode"
+
+    : > "$MOCK_LOG"
+    printf '1\n1\n/ready\ns\ny\ny\n' | timeout 45 script -qec \
+      "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' configure-health-checks" /dev/null > "$TEST_ROOT/health-config-deploy" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/health-config-deploy"; fail "confirmed health-check deployment"; }
+    grep -Fq '"path":"/ready","statuses":[200,403]' "$TEST_ROOT/app-gateway/dashboard.env" || fail "updated path not saved"
+    grep -Fq 'up -d --build --force-recreate' "$MOCK_LOG" || fail "confirmed health settings deployment must recreate dashboard"
+    if grep -Fq 'docker-compose.app-gateway.yml' "$MOCK_LOG"; then fail "health settings must not deploy gateway"; fi
+
+    printf 'APP_GATEWAY_ENABLED_HOSTNAMES=\n' > "$TEST_ROOT/app-gateway/gateway.env"
+    : > "$MOCK_LOG"
+    printf '1\n3\ns\ny\n' | timeout 45 script -qec \
+      "bash '$TEST_ROOT/scripts/app-gateway-dashboard-ops.sh' configure-health-checks" /dev/null > "$TEST_ROOT/health-no-apps" 2>&1 \
+      || { tail -n 25 "$TEST_ROOT/health-no-apps"; fail "remove obsolete health override"; }
+    grep -Fq 'Health checks are enabled but no gateway apps are configured' "$TEST_ROOT/health-no-apps" \
+      || fail "empty enabled inventory must be reported before redeployment"
+    if grep -Fq 'up -d --build' "$MOCK_LOG"; then fail "empty enabled inventory must not be deployed"; fi
 
     export MOCK_GATEWAY_LOG="$TEST_ROOT/gateway.log"
     cat > "$TEST_ROOT/scripts/app-gateway-ops.sh" <<'EOF'

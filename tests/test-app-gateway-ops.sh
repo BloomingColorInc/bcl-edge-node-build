@@ -481,6 +481,41 @@ if command -v script >/dev/null 2>&1; then
   row_enable_line="$(grep -nF 'e) Enable gateway in configuration' <<< "$menu_output" | cut -d: -f 1)"
   ((row_enable_line == row_twenty_line + 2)) \
     || fail_test "gateway controls should be separated from numbered actions by a blank row"
+  cp "$TEST_ROOT/lom/app-gateway/gateway.env" "$TEST_ROOT/lom-before-menu"
+  printf '5\n99\n1\nn\n\nb\n' | TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-cancel" 2>&1 \
+    || fail_test "gateway selection cancellation"
+  grep -Fq 'Enter a listed number or 0 to cancel' "$TEST_ROOT/gateway-select-cancel" || fail_test "invalid selection should be rejected"
+  grep -Fq 'This is a TEST application' "$TEST_ROOT/gateway-select-cancel" || fail_test "test app should be clearly identified"
+  cmp -s "$TEST_ROOT/lom-before-menu" "$TEST_ROOT/lom/app-gateway/gateway.env" || fail_test "declined selection changed config"
+  printf '5\n1\ny\n\nb\n' | TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-enable" 2>&1 \
+    || fail_test "gateway test app selection"
+  grep -Fxq 'APP_GATEWAY_ENABLED_HOSTNAMES=ai-gateway-test.internal-apps.aws.internal.bloomingcolor.com' \
+    "$TEST_ROOT/lom/app-gateway/gateway.env" || fail_test "selected test app not enabled"
+  bash "$TEST_ROOT/lom/scripts/app-gateway-ops.sh" enable-gateway --yes >/dev/null
+  printf '6\n1\n\nb\n' | TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-last" 2>&1 \
+    || fail_test "last app protection"
+  grep -Fq 'must retain at least one application' "$TEST_ROOT/gateway-select-last" || fail_test "last app must remain enabled"
+  printf '5\n1\ny\nn\n\nb\n' | TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-pending" 2>&1 \
+    || fail_test "gateway production app selection"
+  grep -Fq 'Gateway not deployed' "$TEST_ROOT/gateway-select-pending" || fail_test "declined deployment not reported"
+  grep -Fq 'ai-gateway.internal-apps.aws.internal.bloomingcolor.com' "$TEST_ROOT/lom/app-gateway/gateway.env" \
+    || fail_test "selected production app not enabled"
+  printf '6\n1\ny\nn\n\nb\n' | TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-disable" 2>&1 \
+    || fail_test "gateway app disable selection"
+  grep -Fxq 'APP_GATEWAY_ENABLED_HOSTNAMES=ai-gateway.internal-apps.aws.internal.bloomingcolor.com' \
+    "$TEST_ROOT/lom/app-gateway/gateway.env" || fail_test "selected app not disabled"
+  if printf '5\n1\ny\ny\n' | MOCK_DOCKER_MODE=gateway-test TERM=dumb NO_COLOR=1 timeout 30 script -qec \
+    "bash \"$TEST_ROOT/lom/scripts/app-gateway-ops.sh\" menu" /dev/null > "$TEST_ROOT/gateway-select-deploy-fail" 2>&1; then
+    fail_test "gateway deployment without an image must fail"
+  fi
+  grep -Fq 'Gateway image is not built' "$TEST_ROOT/gateway-select-deploy-fail" || fail_test "confirmed deployment must run existing checks"
+  grep -Fq 'ai-gateway-test.internal-apps.aws.internal.bloomingcolor.com' "$TEST_ROOT/lom/app-gateway/gateway.env" \
+    || fail_test "deployment failure must retain the saved selection"
 fi
 
 printf 'PASS: app-gateway unit and CLI regression tests\n'

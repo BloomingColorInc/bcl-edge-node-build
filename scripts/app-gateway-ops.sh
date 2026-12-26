@@ -418,6 +418,66 @@ cmd_disable_hostname() {
   say "Disabled $hostname in desired configuration; apply explicitly to change the running gateway."
 }
 
+menu_change_hostname() {
+  local action="$1" hostname answer number index=0
+  local -a candidates=()
+  validate_config
+  while IFS= read -r hostname; do
+    if [[ "$action" == enable && ",${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}," != *",$hostname,"* ]] ||
+       [[ "$action" == disable && ",${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}," == *",$hostname,"* ]]; then
+      candidates+=("$hostname")
+    fi
+  done < <(printf '%s\n' "${!CATALOG[@]}" | LC_ALL=C sort)
+  if ((${#candidates[@]} == 0)); then
+    say "No applications are available to $action."
+    return
+  fi
+  say "Select an application to $action (desired gateway configuration):"
+  for hostname in "${candidates[@]}"; do
+    ((index += 1))
+    printf ' %d) %s [%s]\n' "$index" "$hostname" "${CATALOG_KIND[$hostname]}"
+  done
+  while true; do
+    read -r -p "Application number (0 to cancel) > " number || return
+    [[ "$number" == 0 ]] && return
+    if [[ "$number" =~ ^[1-9][0-9]{0,3}$ ]] && ((10#$number <= ${#candidates[@]})); then
+      hostname="${candidates[$((10#$number - 1))]}"
+      break
+    fi
+    warn "Enter a listed number or 0 to cancel."
+  done
+  if [[ "$action" == disable && "${CFG[APP_GATEWAY_ENABLED]}" == true &&
+        "${CFG[APP_GATEWAY_ENABLED_HOSTNAMES]}" == "$hostname" ]]; then
+    warn "The enabled gateway must retain at least one application. Disable the gateway first if needed."
+    return
+  fi
+  if [[ "$action" == enable && "${CATALOG_KIND[$hostname]}" == test ]]; then
+    printf 'This is a TEST application: %s\n' "$hostname"
+  fi
+  read -r -p "Save $action for $hostname? [y/N] " answer || return
+  [[ "$answer" == y || "$answer" == Y ]] || { say "No changes saved."; return; }
+  if [[ "$action" == enable ]]; then
+    if [[ "${CATALOG_KIND[$hostname]}" == test ]]; then
+      cmd_enable_hostname "$hostname" --allow-test --yes
+    else
+      cmd_enable_hostname "$hostname" --yes
+    fi
+  else
+    cmd_disable_hostname "$hostname" --yes
+  fi
+  say "Dashboard app inventory changes only after dashboard redeployment; remove overrides for disabled apps first."
+  if [[ "${CFG[APP_GATEWAY_ENABLED]}" != true ]]; then
+    say "The gateway is disabled; enable it before deploying."
+    return
+  fi
+  read -r -p "Deploy the saved gateway configuration now? Active gateway connections will be interrupted. [y/N] " answer || return
+  if [[ "$answer" == y || "$answer" == Y ]]; then
+    cmd_deploy --yes
+  else
+    say "Gateway not deployed; the saved configuration remains pending."
+  fi
+}
+
 cmd_gateway_enable() {
   local -a args=("$@")
   validate_config
@@ -1432,7 +1492,7 @@ cmd_audit_logs() {
 
 menu() {
   [[ -t 0 ]] || die "Interactive menu requires a terminal"
-  local choice site hostname current_year
+  local choice site current_year
   local EDGE_NODE_ACTION_TITLE=""
   local -a action_lines=()
   action_lines+=("$(ui_menu_item 1 "Status")")
@@ -1477,15 +1537,9 @@ menu() {
       4) ui_action_header "Gateway: List Enabled Applications"; list_enabled ;;
       5)
         ui_action_header "Gateway: Enable Application"
-        read -r -p "Approved hostname > " hostname
-        read -r -p "Enable test application if this hostname is classified as test? [y/N] " choice
-        if [[ "$choice" == "y" || "$choice" == "Y" ]]; then
-          cmd_enable_hostname "$hostname" --allow-test
-        else
-          cmd_enable_hostname "$hostname"
-        fi
+        menu_change_hostname enable
         ;;
-      6) ui_action_header "Gateway: Disable Application"; read -r -p "Hostname > " hostname; cmd_disable_hostname "$hostname" ;;
+      6) ui_action_header "Gateway: Disable Application"; menu_change_hostname disable ;;
       7) ui_action_header "Gateway: Validate Configuration"; cmd_validate ;;
       8) ui_action_header "Gateway: Preflight"; cmd_preflight ;;
       9) ui_action_header "Gateway: Capture Infrastructure Baseline"; cmd_baseline ;;

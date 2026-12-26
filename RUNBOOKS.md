@@ -166,6 +166,13 @@ image, and starts no container. It fails instead of replacing existing settings.
 mode-`600` backups. The approved hostname inventory is in `app-gateway/applications.conf`; its six entries are
 inventory only, and applications must be enabled explicitly.
 
+For interactive selection, run `bash scripts/edge-node-ops.sh app-gateway menu` and select **5) Enable application**
+or **6) Disable application**. Choose a numbered catalog entry; test applications are explicitly identified.
+Confirm the configuration change, then separately choose whether to deploy the gateway. Deployment interrupts
+active connections; declining leaves the saved configuration pending. An enabled gateway must retain at least
+one application. After deploying a hostname change, review dashboard health overrides for removed apps and
+redeploy the dashboard separately so its inventory matches the gateway.
+
 Example (select only hostnames already approved for the pilot):
 
 ```bash
@@ -824,7 +831,18 @@ timestamps, and failure details; protect and back it up accordingly. Entries old
 when the dashboard starts or during its approximately minute-by-minute history maintenance, even when probes are
 disabled. Storage errors appear in the App Health tab and dashboard
 logs while current probes continue. No alerts or external notifications are sent.
-For more meaningful checks, configure safe app-specific paths and expected statuses in `app-gateway/dashboard.env`:
+
+To configure safe app-specific probe paths and expected statuses without typing FQDNs, run
+`bash scripts/edge-node-ops.sh app-gateway-dashboard menu` as the dashboard owner and select
+**15) Configure app health checks**. Select an enabled desired gateway app by number, then set its GET path or
+comma-separated exact expected HTTP codes. Enter `/` to reset the path, `default` to reset statuses, or reset all
+overrides for that app. Select `s` to review and confirm saving, or `q` to cancel. A protected configuration
+backup is created; a separate confirmation offers to rebuild/recreate only the dashboard. Saving does not enable
+probes; use **14) Enable per-app health checks** if needed. If an app was removed from the desired gateway
+configuration, its existing override is listed as not enabled and must be reset before saving. Changing a probe
+path does not redirect users or change the gateway's routing.
+
+Alternatively, edit `app-gateway/dashboard.env` directly:
 
 ```dotenv
 DASHBOARD_HEALTH_CHECKS_ENABLED=true

@@ -594,6 +594,8 @@ bash scripts/edge-node-ops.sh app-gateway preflight
 
 Initialization creates `app-gateway/gateway.env` with mode `600`, disabled and with no enabled hostnames. It refuses
 to overwrite an existing file. Review and approve application selection before enabling it:
+Gateway menu items **5** and **6** also offer numbered catalog selections without typing hostnames; applying the
+saved gateway configuration requires a separate confirmation.
 
 ```bash
 bash scripts/edge-node-ops.sh app-gateway enable robin.internal-apps.aws.internal.bloomingcolor.com
@@ -684,6 +686,8 @@ Opt-in per-app reachability checks send a verified HTTPS `GET /` through the con
 authenticated functionality. The default expected responses are 2xx/3xx/401/403; per-app paths and statuses can
 be overridden. Enable them with dashboard menu **14 — Enable per-app health checks**. System CAs are used by
 default; an optional application CA bundle is mounted read-only. Probes contribute to gateway traffic and logs.
+Dashboard menu **15 — Configure app health checks** selects enabled apps by number to edit or reset paths and
+expected statuses; saving and dashboard deployment are separately confirmed.
 The App Health tab highlights the verified leaf certificate expiring within 30 days in yellow and within 7 days in red.
 Expired certificates fail TLS verification and are reported as such; unavailable or stale results are not treated
 as healthy certificate dates.
