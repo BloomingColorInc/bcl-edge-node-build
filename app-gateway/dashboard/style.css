@@ -58,7 +58,19 @@ body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: 
 .eyebrow { color: var(--pink); font-size: .73rem; font-weight: bold; letter-spacing: .13em; }
 .site-badge { margin-left: auto; display: inline-flex; align-items: center; gap: .5rem; border: 1px solid var(--header-border); border-radius: .65rem; padding: .45rem .7rem; color: var(--header-text); font-size: .9rem; font-weight: bold; white-space: nowrap; }
 .site-badge svg { width: 22px; height: 22px; color: var(--header-accent); flex-shrink: 0; }
-.readonly { border: 1px solid var(--header-border); padding: .45rem .8rem; border-radius: 2rem; color: var(--header-muted); font-size: .85rem; white-space: nowrap; }
+.header-alert { min-width: 0; max-width: 20rem; }
+.header-alert a { display: flex; align-items: center; gap: .5rem; min-width: 0; border: 1px solid var(--header-border); padding: .45rem .8rem; border-radius: .65rem; color: var(--header-text); font-size: .85rem; }
+.header-alert #alert-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header-alert a span:last-child { white-space: nowrap; }
+.alert-bell { width: 1.2rem; height: 1.2rem; flex-shrink: 0; transform-origin: 50% 20%; }
+.alert-bell-ring { visibility: hidden; }
+.header-alert a[data-state="alert"] { border-color: var(--error); color: var(--error); }
+.header-alert a[data-state="alert"] .alert-bell { animation: alert-ring 3s ease-in-out infinite; }
+.header-alert a[data-state="alert"] .alert-bell-ring { visibility: visible; }
+.header-alert a[data-state="error"] { border-color: var(--warning); color: var(--warning); }
+.header-alert a:focus-visible { outline: 3px solid var(--header-focus); outline-offset: 3px; }
+@keyframes alert-ring { 0%, 20%, 100% { transform: rotate(0); } 4%, 12% { transform: rotate(14deg); } 8%, 16% { transform: rotate(-14deg); } }
+@media (prefers-reduced-motion: reduce) { .header-alert a[data-state="alert"] .alert-bell { animation: none; } }
 .theme-toggle { border: 1px solid #8a8c8f; border-radius: 2rem; padding: .55rem .85rem; background: #212121; color: #fff; font: inherit; font-size: .85rem; cursor: pointer; white-space: nowrap; }
 .theme-toggle:hover { background: #3a3035; }
 .theme-toggle[aria-pressed="true"] { background: #f97fb5; border-color: #f97fb5; color: #000; }
@@ -120,6 +132,6 @@ th, td { padding: .65rem .5rem; border-bottom: 1px solid var(--border); overflow
 .log-table th, .log-table td { padding-top: .3rem; padding-bottom: .3rem; }
 .log-table tbody tr:nth-child(even) { background: var(--row-stripe); }
 th { color: var(--muted); }
-@media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .charts { grid-template-columns: 1fr; } }
-@media (max-width: 520px) { main { padding: 1rem; }.topbar { padding: 1rem; gap: .7rem; flex-wrap: wrap; }.topbar img { width: 120px; }.topbar div { flex: 1 1 9rem; padding-left: .7rem; }.readonly { display: none; }.theme-toggle { margin-left: auto; }.footer { padding: .6rem 1rem; }.intro { align-items: start; flex-direction: column; }.cards { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .charts { grid-template-columns: 1fr; } .topbar { flex-wrap: wrap; gap: .7rem; } .header-alert { flex: 1 1 12rem; max-width: 100%; } }
+@media (max-width: 520px) { main { padding: 1rem; }.topbar { padding: 1rem; gap: .7rem; flex-wrap: wrap; }.topbar img { width: 120px; }.topbar div { flex: 1 1 9rem; padding-left: .7rem; }.header-alert { flex: 1 1 100%; max-width: 100%; }.theme-toggle { margin-left: auto; }.footer { padding: .6rem 1rem; }.intro { align-items: start; flex-direction: column; }.cards { grid-template-columns: 1fr; } }
 @media (max-height: 350px) { .topbar { padding-top: .4rem; padding-bottom: .4rem; gap: .4rem; }.topbar img { width: 70px; height: 35px; }.topbar div { flex: 1 1 0; }.topbar strong { font-size: .85rem; }.site-badge { padding: .3rem .5rem; font-size: .75rem; }.site-badge svg { width: 18px; height: 18px; }.theme-toggle { padding: .3rem .6rem; font-size: .75rem; } }

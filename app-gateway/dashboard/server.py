@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only listener and network-interface metrics served on a Unix socket."""
+"""Dashboard metrics and alert acknowledgments served on a private Unix socket."""
 
 import calendar
 import errno
@@ -95,12 +95,28 @@ class HealthHistory:
                     time REAL NOT NULL, status TEXT NOT NULL, duration REAL, detail TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS events_time ON events(time DESC, id DESC)")
             db.execute("CREATE INDEX IF NOT EXISTS events_hostname ON events(hostname)")
+            alerts_exist = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alerts'").fetchone()
+            db.execute("""CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, hostname TEXT NOT NULL, path TEXT NOT NULL,
+                started REAL NOT NULL, status TEXT NOT NULL, ended REAL, detail TEXT NOT NULL,
+                acknowledged REAL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS alerts_status ON alerts(status, acknowledged)")
+            db.execute("CREATE INDEX IF NOT EXISTS alerts_acknowledged ON alerts(acknowledged, id DESC)")
+            if not alerts_exist:
+                db.execute("""INSERT INTO alerts(hostname,path,started,status,detail)
+                    SELECT s.hostname,s.path,s.since,'active',coalesce(
+                        (SELECT e.detail FROM events e WHERE e.hostname=s.hostname AND e.path=s.path
+                         AND e.status='failed' AND e.time=s.since ORDER BY e.id DESC LIMIT 1), 'Probe failed')
+                    FROM state s WHERE s.status='failed'""")
             for hostname, path, status, since, checked in db.execute(
                 "SELECT hostname, path, status, since, checked FROM state WHERE status != 'unknown'"
             ).fetchall():
                 duration = max(0, checked - since) if status == "failed" else None
                 db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
                            (hostname, path, checked, "unknown", duration, "Monitoring interrupted"))
+                if status == "failed":
+                    db.execute("UPDATE alerts SET status='unknown',ended=? WHERE hostname=? AND status='active'",
+                               (checked, hostname))
             db.execute("UPDATE state SET status = 'unknown', since = checked, pending = NULL")
 
     def update(self, results):
@@ -116,6 +132,9 @@ class HealthHistory:
                             duration = max(0, previous - since) if status == "failed" else None
                             db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
                                        (hostname, old_path, previous, "unknown", duration, "Monitoring gap or probe path changed"))
+                            if status == "failed":
+                                db.execute("UPDATE alerts SET status='unknown',ended=? WHERE hostname=? AND status='active'",
+                                           (previous, hostname))
                         status, since, pending = "unknown", checked, None
                 else:
                     status, since, pending = "unknown", checked, None
@@ -138,6 +157,12 @@ class HealthHistory:
                     since = transition_time
                     db.execute("INSERT INTO events(hostname,path,time,status,duration,detail) VALUES(?,?,?,?,?,?)",
                                (hostname, path, transition_time, next_status, duration, detail))
+                    if next_status == "failed":
+                        db.execute("INSERT INTO alerts(hostname,path,started,status,detail) VALUES(?,?,?,'active',?)",
+                                   (hostname, path, transition_time, detail))
+                    elif status == "failed" and next_status == "reachable":
+                        db.execute("UPDATE alerts SET status='recovered',ended=? WHERE hostname=? AND status='active'",
+                                   (checked, hostname))
                 db.execute("""INSERT INTO state(hostname,path,status,since,checked,pending) VALUES(?,?,?,?,?,?)
                     ON CONFLICT(hostname) DO UPDATE SET path=excluded.path,status=excluded.status,
                     since=excluded.since,checked=excluded.checked,pending=excluded.pending""",
@@ -145,6 +170,49 @@ class HealthHistory:
             cutoff = health_history_cutoff(time.time())
             db.execute("DELETE FROM events WHERE time < ?", (cutoff,))
             db.execute("DELETE FROM state WHERE checked < ?", (cutoff,))
+            db.execute("""DELETE FROM alerts WHERE acknowledged IS NOT NULL AND status != 'active'
+                          AND max(ended, acknowledged) < ?""", (cutoff,))
+
+    def alerts(self, query):
+        if set(query) - {"page", "anchor"} or any(len(values) != 1 for values in query.values()):
+            raise ValueError("Invalid alerts query")
+        page = query.get("page", ["1"])[0]
+        anchor = query.get("anchor", [None])[0]
+        if not re.fullmatch(r"[1-9]\d{0,6}", page):
+            raise ValueError("Invalid page")
+        if anchor is not None and (not re.fullmatch(r"0|[1-9]\d{0,18}", anchor) or int(anchor) > 2**63 - 1):
+            raise ValueError("Invalid alert anchor")
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            unacknowledged = db.execute("SELECT count(*) FROM alerts WHERE acknowledged IS NULL").fetchone()[0]
+            latest = db.execute("""SELECT hostname,path,status,detail FROM alerts WHERE acknowledged IS NULL
+                                   ORDER BY id DESC LIMIT 1""").fetchone()
+            if anchor is None:
+                anchor = str(db.execute("SELECT coalesce(max(id), 0) FROM alerts").fetchone()[0])
+            total = db.execute("""SELECT count(*) FROM alerts
+                                WHERE id <= ? AND (acknowledged IS NULL OR status='active')""",
+                               (int(anchor),)).fetchone()[0]
+            pages = max(1, (total + 24) // 25)
+            page = min(int(page), pages)
+            rows = db.execute("""SELECT id,hostname,path,started,status,ended,detail,acknowledged FROM alerts
+                WHERE id <= ? AND (acknowledged IS NULL OR status='active')
+                ORDER BY id DESC LIMIT 25 OFFSET ?""", (int(anchor), (page - 1) * 25)).fetchall()
+        alerts = [dict(zip(("id", "hostname", "path", "started", "status", "ended", "detail", "acknowledged"), row))
+                  for row in rows]
+        for alert in alerts:
+            alert["id"] = str(alert["id"])
+        return {"alerts": alerts, "total": total, "page": page, "pages": pages, "anchor": anchor,
+                "unacknowledged": unacknowledged,
+                "latest": dict(zip(("hostname", "path", "status", "detail"), latest)) if latest else None}
+
+    def acknowledge(self, alert_id):
+        uri = self.path.resolve().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db, db:
+            result = db.execute("UPDATE alerts SET acknowledged=coalesce(acknowledged, ?) WHERE id=?",
+                                (time.time(), alert_id))
+            return result.rowcount == 1
 
     def snapshot(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -747,6 +815,16 @@ def indexed_audit_page(directory, query):
 class Handler(BaseHTTPRequestHandler):
     sampler = None
 
+    def health_history(self):
+        checks = self.sampler.health
+        if checks is None:
+            raise sqlite3.DatabaseError("Health history is not configured")
+        with checks.lock:
+            history = checks.history
+        if history is None:
+            raise sqlite3.DatabaseError("Health history is unavailable")
+        return history
+
     def address_string(self):
         return "local-proxy"
 
@@ -758,22 +836,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/metrics":
             data = json.dumps(self.sampler.snapshot(), allow_nan=False).encode()
             content_type = "application/json"
-        elif url.path == "/api/health-history":
+        elif url.path in {"/api/health-history", "/api/alerts"}:
             try:
-                checks = self.sampler.health
-                if checks is None:
-                    raise sqlite3.DatabaseError("Health history is not configured")
-                with checks.lock:
-                    history = checks.history
-                if history is None:
-                    raise sqlite3.DatabaseError("Health history is unavailable")
-                data = json.dumps(history.page(parse_qs(url.query, keep_blank_values=True)), allow_nan=False).encode()
+                history = self.health_history()
+                query = parse_qs(url.query, keep_blank_values=True)
+                result = history.page(query) if url.path == "/api/health-history" else history.alerts(query)
+                data = json.dumps(result, allow_nan=False).encode()
             except (ValueError, UnicodeError):
-                self.send_error(400, "Invalid health history query")
+                self.send_error(400, "Invalid dashboard query")
                 return
             except (OSError, sqlite3.Error) as exc:
-                self.log_error("Health history query unavailable: %s", exc)
-                self.send_error(503, "Health history unavailable")
+                self.log_error("Dashboard history query unavailable: %s", exc)
+                self.send_error(503, "Dashboard history unavailable")
                 return
             content_type = "application/json"
         elif url.path == "/api/connections":
@@ -812,6 +886,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
+
+    def do_POST(self):
+        match = re.fullmatch(r"/api/alerts/([1-9]\d{0,18})/acknowledge", self.path)
+        if not match or int(match[1]) > 2**63 - 1:
+            self.send_error(404)
+            return
+        hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        actions = self.headers.get_all("X-Gateway-Action", [])
+        if (len(hosts) != 1 or len(origins) != 1 or origins[0].lower() != f"https://{hosts[0]}".lower()
+                or actions != ["acknowledge"]):
+            self.send_error(403, "Same-origin acknowledgment required")
+            return
+        if (self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get("Content-Length", "0") != "0"):
+            self.send_error(400, "Acknowledgment must not have a body")
+            return
+        try:
+            if not self.health_history().acknowledge(int(match[1])):
+                self.send_error(404, "Alert not found")
+                return
+        except (OSError, sqlite3.Error) as exc:
+            self.log_error("Alert acknowledgment unavailable: %s", exc)
+            self.send_error(503, "Alert acknowledgment unavailable")
+            return
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

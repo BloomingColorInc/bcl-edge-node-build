@@ -861,7 +861,7 @@ menu() {
     ui_panel_with_corner "BloomingEdge Node Operations" \
       "Beta Version $(date +%Y) - Blooming Color, Inc" "bright_magenta" \
       "Operations Console • Gateway Dashboard" \
-      "Read-only monitoring; separate project: $PROJECT_NAME."
+      "Monitoring and alert acknowledgments; separate project: $PROJECT_NAME."
     show_menu_status
     ui_panel "Dashboard Actions" "bright_magenta" \
       "$(ui_menu_item 1 "Status")" \

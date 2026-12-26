@@ -11,6 +11,12 @@ let healthPage = 1;
 let healthAnchor = null;
 let healthFilters = {page_size: "25"};
 let healthRequest = null;
+let alertPage = 1;
+let alertAnchor = null;
+let alertRequest = null;
+let alertMutating = false;
+let alertRowsKey = null;
+let alertPagesKey = null;
 
 const dashboardTabs = Array.from(byId("dashboard-tabs").querySelectorAll('[role="tab"]'));
 
@@ -42,6 +48,13 @@ dashboardTabs.forEach((tab, index) => {
     selectTab(dashboardTabs[destination], true);
   });
 });
+
+byId("alert-indicator").addEventListener("click", event => {
+  event.preventDefault();
+  selectTab(byId("alerts-tab"), true);
+  refreshAlerts(1, false);
+});
+byId("alerts-latest").addEventListener("click", () => refreshAlerts(1, false));
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -352,6 +365,108 @@ function renderPages(id, page, pages, refreshPage) {
   button("Last", pages);
 }
 
+async function acknowledgeAlert(id, button) {
+  if (alertMutating) return;
+  alertMutating = true;
+  if (alertRequest) alertRequest.abort();
+  button.disabled = true;
+  byId("alerts-action-status").textContent = "Acknowledging alert…";
+  try {
+    const response = await fetch(`/api/alerts/${encodeURIComponent(id)}/acknowledge`, {
+      method: "POST", cache: "no-store", mode: "same-origin", headers: {"X-Gateway-Action": "acknowledge"},
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    byId("alerts-action-status").textContent = "Alert acknowledged.";
+  } catch (error) {
+    byId("alerts-action-status").textContent = `Acknowledgment failed: ${error.message}. Check dashboard logs.`;
+  } finally {
+    alertMutating = false;
+    button.disabled = false;
+    refreshAlerts(alertPage, alertPage !== 1);
+  }
+}
+
+async function refreshAlerts(page = 1, useAnchor = true) {
+  if (alertMutating) return;
+  if (alertRequest) alertRequest.abort();
+  const request = new AbortController();
+  alertRequest = request;
+  const params = new URLSearchParams({page: String(page)});
+  if (useAnchor && alertAnchor !== null) params.set("anchor", alertAnchor);
+  try {
+    const response = await fetch(`/api/alerts?${params}`, {cache: "no-store", signal: request.signal});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (alertRequest !== request) return;
+    const indicator = byId("alert-indicator");
+    const latest = data.latest;
+    const summary = latest
+      ? `${data.unacknowledged} unacknowledged: ${latest.detail || "Probe failed"} · ${latest.hostname}${latest.path} (${latest.status})`
+      : "No unacknowledged alerts";
+    if (byId("alert-summary").textContent !== summary) byId("alert-summary").textContent = summary;
+    indicator.title = `${summary} · View alerts`;
+    indicator.dataset.state = latest ? "alert" : "normal";
+    const rowsKey = JSON.stringify(data.alerts);
+    if (rowsKey !== alertRowsKey) {
+      const rows = document.createDocumentFragment();
+      for (const alert of data.alerts) {
+        const row = document.createElement("tr");
+        const condition = {active: "Active: probe failed", recovered: "Recovered", unknown: "Unknown: monitoring interrupted"}[alert.status] || "Unknown";
+        const acknowledged = alert.acknowledged === null ? "Not acknowledged"
+          : `Acknowledged ${new Date(alert.acknowledged * 1000).toLocaleString()}`;
+        for (const value of [new Date(alert.started * 1000).toLocaleString(), `${alert.hostname} ${alert.path}`,
+          condition, alert.detail || "Probe failed", acknowledged]) {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.appendChild(cell);
+        }
+        const action = document.createElement("td");
+        action.className = "log-controls";
+        if (alert.acknowledged === null) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = "Acknowledge";
+          button.setAttribute("aria-label", `Acknowledge alert for ${alert.hostname} ${alert.path}, ${new Date(alert.started * 1000).toLocaleString()}`);
+          button.addEventListener("click", () => acknowledgeAlert(alert.id, button));
+          action.appendChild(button);
+        } else {
+          action.textContent = "—";
+        }
+        row.appendChild(action);
+        rows.appendChild(row);
+      }
+      byId("alerts-events").replaceChildren(rows);
+      alertRowsKey = rowsKey;
+    }
+    alertPage = data.page;
+    alertAnchor = data.anchor;
+    const pagesKey = `${alertPage}/${data.pages}`;
+    if (pagesKey !== alertPagesKey) {
+      renderPages("alerts-pagination", alertPage, data.pages, refreshAlerts);
+      alertPagesKey = pagesKey;
+    }
+    const first = data.total ? (alertPage - 1) * 25 + 1 : 0;
+    const last = first ? first + data.alerts.length - 1 : 0;
+    const status = data.total
+      ? `Showing ${first}–${last} of ${data.total} alerts. Page ${alertPage} of ${data.pages}.`
+      : "No active or unacknowledged alerts.";
+    if (byId("alerts-status").textContent !== status) byId("alerts-status").textContent = status;
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    const indicator = byId("alert-indicator");
+    byId("alert-summary").textContent = "Alerts unavailable";
+    indicator.title = "Alerts unavailable · View alerts";
+    indicator.dataset.state = "error";
+    byId("alerts-events").replaceChildren();
+    byId("alerts-pagination").replaceChildren();
+    alertRowsKey = null;
+    alertPagesKey = null;
+    byId("alerts-status").textContent = `Alerts unavailable: ${error.message}. Check dashboard logs.`;
+  } finally {
+    if (alertRequest === request) alertRequest = null;
+  }
+}
+
 async function refreshLog(page = 1, useAnchor = true) {
   if (logRequest) logRequest.abort();
   const request = new AbortController();
@@ -504,6 +619,8 @@ window.addEventListener("resize", () => { if (current) drawCharts(current); });
 refresh();
 refreshLog();
 refreshHealthHistory();
+refreshAlerts();
 setInterval(refresh, 5000);
 setInterval(() => { if (logPage === 1 && !logRequest) refreshLog(1, false); }, 5000);
 setInterval(() => { if (healthPage === 1 && !healthRequest) refreshHealthHistory(1, false); }, 60000);
+setInterval(() => { if (!alertRequest && !alertMutating) refreshAlerts(alertPage, alertPage !== 1); }, 15000);

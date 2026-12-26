@@ -670,7 +670,7 @@ general bootstrap or repair mode as part of gateway deployment.
 
 #### Optional gateway monitoring dashboard
 
-A separate, opt-in, read-only HTTPS dashboard shows listener status, established IPv4 connections, and interface
+A separate, opt-in HTTPS dashboard shows listener status, established IPv4 connections, and interface
 traffic history. It runs in its own `edge-app-gateway-dashboard` Compose project, uses a local password and
 certificate, and normally does not change or restart the gateway. The dark theme is the default; the light/dark switch
 remembers the preference in the browser. Optional connection logging displays client endpoints, SNI
@@ -696,6 +696,9 @@ application, change-type, and local date/time filters. Changes already deleted u
 cannot be recovered by this update.
 An outage is confirmed after two consecutive failures; recovery needs one successful probe. Durations are
 probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.
+The header and Alerts tab show confirmed probe outages; authenticated dashboard users can acknowledge them.
+Acknowledgment is shared and does not resolve an outage or change gateway configuration. The dashboard does
+not send external notifications.
 Deployment information distinguishes desired settings captured during dashboard deployment from fresh
 gateway-reported Caddy version, build/Layer 4 revisions, uptime, and startup hostnames/upstream/resource limits.
 Running information requires an updated audit-enabled gateway; it is explicitly unavailable otherwise.

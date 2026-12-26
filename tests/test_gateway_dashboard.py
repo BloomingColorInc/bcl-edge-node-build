@@ -38,6 +38,96 @@ DEV = """Inter-| Receive | Transmit
 
 
 class MetricsTests(unittest.TestCase):
+    def test_alert_lifecycle_acknowledgment_recovery_and_new_outage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            now = time.time()
+
+            def sample(offset, reachable):
+                return {"hostname": "app.test.invalid", "path": "/ready", "checked": now + offset,
+                        "reachable": reachable, "error": None if reachable else "HTTP 503"}
+
+            history.update([sample(0, True)])
+            history.update([sample(60, False)])
+            self.assertEqual(history.alerts({})["unacknowledged"], 0)
+            history.update([sample(120, False)])
+            alert = history.alerts({})["alerts"][0]
+            self.assertEqual((alert["started"], alert["status"], alert["detail"]), (now + 60, "active", "HTTP 503"))
+            self.assertTrue(history.acknowledge(int(alert["id"])))
+            first_ack = history.alerts({})["alerts"][0]["acknowledged"]
+            self.assertTrue(history.acknowledge(int(alert["id"])))
+            self.assertEqual(history.alerts({})["alerts"][0]["acknowledged"], first_ack)
+            self.assertEqual(history.alerts({})["unacknowledged"], 0)
+            history.update([sample(180, True)])
+            self.assertEqual(history.alerts({})["alerts"], [])
+            history.update([sample(240, False)])
+            history.update([sample(300, False)])
+            new = history.alerts({})["alerts"][0]
+            self.assertNotEqual(new["id"], alert["id"])
+            history.update([sample(360, True)])
+            self.assertEqual(history.alerts({})["alerts"][0]["status"], "recovered")
+            self.assertEqual(history.alerts({})["unacknowledged"], 1)
+            self.assertTrue(history.acknowledge(int(new["id"])))
+            self.assertEqual(dashboard.HealthHistory(path).alerts({})["alerts"], [])
+
+    def test_alert_monitoring_interruption_and_existing_failed_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            now = time.time()
+            history = dashboard.HealthHistory(path)
+            sample = {"hostname": "app.test.invalid", "path": "/", "checked": now,
+                      "reachable": False, "error": "connection failed"}
+            history.update([sample])
+            history.update([{**sample, "checked": now + 60}])
+            reopened = dashboard.HealthHistory(path)
+            alert = reopened.alerts({})["alerts"][0]
+            self.assertEqual((alert["status"], alert["ended"]), ("unknown", now + 60))
+            reopened.update([{**sample, "checked": now + 500}])
+            reopened.update([{**sample, "checked": now + 560}])
+            self.assertEqual([item["status"] for item in reopened.alerts({})["alerts"]], ["active", "unknown"])
+            reopened.update([{**sample, "checked": now + 620, "path": "/new", "reachable": True}])
+            self.assertEqual([item["status"] for item in reopened.alerts({})["alerts"]], ["unknown", "unknown"])
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("DROP TABLE alerts")
+                db.execute("UPDATE state SET status='failed', since=?, checked=? WHERE hostname=?",
+                           (now + 500, now + 560, sample["hostname"]))
+            migrated = dashboard.HealthHistory(path).alerts({})
+            self.assertEqual((migrated["unacknowledged"], migrated["alerts"][0]["status"]), (1, "unknown"))
+
+    def test_alert_pagination_retention_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            history = dashboard.HealthHistory(path)
+            now = time.time()
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO alerts(hostname,path,started,status,ended,detail,acknowledged) VALUES(?,?,?,?,?,?,?)",
+                               [("app.test", "/", now - index, "recovered", now - index, str(index), None)
+                                for index in range(30)])
+            first = history.alerts({})
+            self.assertEqual((first["total"], first["unacknowledged"], first["pages"]), (30, 30, 2))
+            second = history.alerts({"page": ["2"], "anchor": [first["anchor"]]})
+            with closing(dashboard.sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO alerts(hostname,path,started,status,detail) VALUES(?,?,?,'active',?)",
+                           ("new.test", "/", now, "new"))
+            stable = history.alerts({"page": ["2"], "anchor": [first["anchor"]]})
+            self.assertEqual(second["alerts"], stable["alerts"])
+            self.assertEqual(stable["unacknowledged"], 31)
+            self.assertEqual(stable["latest"]["hostname"], "new.test")
+            with mock.patch.object(dashboard.time, "time", return_value=now + 450 * 86400):
+                history.update([])
+            self.assertEqual(history.alerts({})["unacknowledged"], 31)
+            self.assertTrue(history.acknowledge(int(first["alerts"][0]["id"])))
+            with mock.patch.object(dashboard.time, "time", return_value=now + 450 * 86400):
+                history.update([])
+            with closing(dashboard.sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM alerts").fetchone()[0], 30)
+            for query in ({"page": ["0"]}, {"page": ["1", "2"]}, {"anchor": [""]},
+                          {"anchor": [str(2**63)]}, {"other": ["x"]}):
+                with self.subTest(query=query), self.assertRaises(ValueError):
+                    history.alerts(query)
+            self.assertFalse(history.acknowledge(999))
+
     def test_health_history_confirms_failures_recovers_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.sqlite3"
@@ -260,7 +350,7 @@ class MetricsTests(unittest.TestCase):
 
         markup = Tabs()
         markup.feed((PATH.parent / "index.html").read_text())
-        self.assertEqual(len(markup.tabs), 4)
+        self.assertEqual(len(markup.tabs), 5)
         for index, tab in enumerate(markup.tabs):
             panel = markup.panels[tab["aria-controls"]]
             self.assertEqual(panel["aria-labelledby"], tab["id"])
@@ -657,10 +747,10 @@ class MetricsTests(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    def request(resource):
+                    def request(resource, method="GET", headers=""):
                         with socket.socket(socket.AF_UNIX) as client:
                             client.connect(str(path))
-                            client.sendall(f"GET {resource} HTTP/1.0\r\n\r\n".encode())
+                            client.sendall(f"{method} {resource} HTTP/1.0\r\n{headers}\r\n".encode())
                             parts = []
                             while chunk := client.recv(65536):
                                 parts.append(chunk)
@@ -682,6 +772,38 @@ class MetricsTests(unittest.TestCase):
                         self.assertIn(b"503", headers)
                         headers, _ = request("/api/metrics")
                         self.assertIn(b"200 OK", headers)
+                    now = time.time()
+                    failure = {"hostname": "app.test.invalid", "path": "/", "checked": now,
+                               "reachable": False, "error": "HTTP 503"}
+                    sampler.health.history.update([failure])
+                    sampler.health.history.update([{**failure, "checked": now + 60}])
+                    headers, body = request("/api/alerts?page=1")
+                    self.assertIn(b"200 OK", headers)
+                    alert_id = json.loads(body)["alerts"][0]["id"]
+                    self.assertEqual(json.loads(body)["unacknowledged"], 1)
+                    endpoint = f"/api/alerts/{alert_id}/acknowledge"
+                    same_origin = "Host: dashboard.test\r\nOrigin: https://dashboard.test\r\nX-Gateway-Action: acknowledge\r\n"
+                    for invalid in ("", "Host: dashboard.test\r\nOrigin: https://attacker.test\r\nX-Gateway-Action: acknowledge\r\n",
+                                    "Host: dashboard.test\r\nOrigin: https://dashboard.test\r\n"):
+                        headers, _ = request(endpoint, "POST", invalid)
+                        self.assertIn(b"403", headers)
+                    headers, _ = request(endpoint, "POST", same_origin + "Content-Length: 1\r\n")
+                    self.assertIn(b"400", headers)
+                    self.assertEqual(sampler.health.history.alerts({})["unacknowledged"], 1)
+                    with mock.patch.object(sampler.health.history, "acknowledge", side_effect=dashboard.sqlite3.Error("failed")):
+                        headers, _ = request(endpoint, "POST", same_origin)
+                        self.assertIn(b"503", headers)
+                        self.assertEqual(sampler.health.history.alerts({})["unacknowledged"], 1)
+                    headers, _ = request(endpoint, "POST", same_origin)
+                    self.assertIn(b"204", headers)
+                    self.assertEqual(sampler.health.history.alerts({})["unacknowledged"], 0)
+                    headers, _ = request("/api/alerts/999/acknowledge", "POST", same_origin)
+                    self.assertIn(b"404", headers)
+                    headers, _ = request("/api/alerts?page=0")
+                    self.assertIn(b"400", headers)
+                    with mock.patch.object(sampler.health.history, "alerts", side_effect=dashboard.sqlite3.Error("failed")):
+                        headers, _ = request("/api/alerts")
+                        self.assertIn(b"503", headers)
                     headers, body = request("/api/connections")
                     self.assertIn(b"200 OK", headers)
                     self.assertFalse(json.loads(body)["enabled"])

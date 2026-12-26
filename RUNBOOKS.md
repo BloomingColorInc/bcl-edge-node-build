@@ -837,7 +837,26 @@ maintenance, even when probes are disabled. The cutoff is calculated in UTC at t
 target month lacks that day, it is clamped to the last day of the month. Changes previously deleted under the
 30-day policy cannot be restored by this update. The first startup after this update migrates the existing event
 table transactionally; ensure sufficient free disk space for a temporary copy. Storage errors appear in the App
-Health tab and dashboard logs while current probes continue. No alerts or external notifications are sent.
+Health tab and dashboard logs while current probes continue.
+
+The header links to **Alerts** and shows the number and a brief description of unacknowledged alerts. Its bell
+is red and rings while alerts are unacknowledged; reduced-motion settings disable the animation. A confirmed
+two-probe failure creates one alert for that observed outage; a successful probe marks it recovered, and a later
+confirmed outage creates a new alert. Unacknowledged alerts remain visible after recovery. An acknowledged active
+alert remains visible until recovery or a monitoring interruption. Restart, probe gaps, and path changes mark the
+previous alert unknown rather than recovered; an unacknowledged unknown alert remains visible until acknowledged.
+An outage already confirmed when this feature is first deployed is recorded as unknown at restart. Subsequent
+failures must be confirmed again, so a continuing outage can produce a new alert after an interruption.
+
+Any authenticated dashboard user can acknowledge an alert. The acknowledgment is shared across browsers and
+dashboard restarts, does not resolve the condition, and does not identify an individual when a shared dashboard
+login is used. It is the dashboard's only state-changing operation and uses a same-origin HTTPS request; it does
+not alter gateway configuration. Alert records use the same private SQLite database as health history. Active
+or unacknowledged alerts are retained until they are no longer active and have been acknowledged; acknowledged
+non-active records are removed after 13 calendar months from their latest acknowledgment or interruption/recovery.
+Monitor disk usage and protect backups accordingly. If alert storage or retrieval fails, the header and Alerts tab
+report it as unavailable rather than showing zero alerts. These are dashboard-only alerts; no external
+notifications are sent.
 
 To configure safe app-specific probe paths and expected statuses without typing FQDNs, run
 `bash scripts/edge-node-ops.sh app-gateway-dashboard menu` as the dashboard owner and select
