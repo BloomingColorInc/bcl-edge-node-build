@@ -183,7 +183,8 @@ class HealthChecks:
         started = time.monotonic()
         deadline = started + HEALTH_TIMEOUT
         result = {"hostname": hostname, "path": path, "checked": time.time(), "reachable": False,
-                  "http_status": None, "latency_ms": None, "certificate_expires": None, "error": None}
+                  "http_status": None, "latency_ms": None, "certificate_expires": None,
+                  "certificate_error": None, "error": None}
 
         def remaining():
             duration = deadline - time.monotonic()
@@ -222,6 +223,10 @@ class HealthChecks:
                     result["reachable"] = code in statuses
                     if not result["reachable"]:
                         result["error"] = f"Unexpected HTTP status {code}"
+        except ssl.SSLCertVerificationError as exc:
+            if exc.verify_code == 10:  # OpenSSL: X509_V_ERR_CERT_HAS_EXPIRED
+                result["certificate_error"] = "expired"
+            result["error"] = str(exc)
         except (OSError, ValueError) as exc:
             result["error"] = str(exc)
         result["checked"] = time.time()

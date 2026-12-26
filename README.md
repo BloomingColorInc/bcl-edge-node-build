@@ -12,7 +12,7 @@ Operational quick procedures are also maintained in [RUNBOOKS.md](RUNBOOKS.md).
 
 ![BloomingEdge Network](img/BloomingEdge_Network.png)
 
-Version: 0.1 (beta)
+Version: 0.9 (beta)
 Target Hardware: HP EliteDesk 800 G4 SFF (or equivalent)
 Target OS: Ubuntu Server 24.04 LTS
 Purpose: Site Edge Infrastructure (Intersite Connectivity, Remote Access, Network Device Monitoring)
@@ -22,7 +22,7 @@ Purpose: Site Edge Infrastructure (Intersite Connectivity, Remote Access, Networ
 # 1. Overview
 
 BloomingEdge Nodes are physical machines on-premises at Lombard and Louisville, providing localized edge
-infrastructure for intersite connectivity, secure remote access, and network device monitoring at each site.
+infrastructure for intersite connectivity, secure remote access, clientless LAN gateway to Internal Cloud Apps, and network device monitoring at each site.
 
 Primary functions:
 
@@ -684,6 +684,9 @@ Opt-in per-app reachability checks send a verified HTTPS `GET /` through the con
 authenticated functionality. The default expected responses are 2xx/3xx/401/403; per-app paths and statuses can
 be overridden. Enable them with dashboard menu **14 — Enable per-app health checks**. System CAs are used by
 default; an optional application CA bundle is mounted read-only. Probes contribute to gateway traffic and logs.
+The App Health tab highlights the verified leaf certificate expiring within 30 days in yellow and within 7 days in red.
+Expired certificates fail TLS verification and are reported as such; unavailable or stale results are not treated
+as healthy certificate dates.
 The App Health tab retains 30 days of status changes across dashboard redeployments and shows the latest 100.
 An outage is confirmed after two consecutive failures; recovery needs one successful probe. Durations are
 probe-based estimates, and monitoring interruptions are marked unknown rather than counted as downtime.

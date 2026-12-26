@@ -189,6 +189,51 @@ class MetricsTests(unittest.TestCase):
             with self.subTest(names=names), self.assertRaises(ValueError):
                 dashboard.enabled_hostnames(names)
 
+    def test_health_check_identifies_expired_certificate_verification(self):
+        checks = dashboard.HealthChecks("127.0.0.1", 443, ["app.test.invalid"], enabled=True)
+        for code, expected in ((10, "expired"), (62, None)):
+            error = ssl.SSLCertVerificationError(1, "certificate verification failed")
+            error.verify_code = code
+            with (self.subTest(verify_code=code),
+                  mock.patch.object(dashboard.socket, "create_connection"),
+                  mock.patch.object(checks.context, "wrap_socket", side_effect=error)):
+                result = checks.probe(checks.probes[0])
+                self.assertFalse(result["reachable"])
+                self.assertEqual(result["certificate_error"], expected)
+                self.assertIsNone(result["certificate_expires"])
+                self.assertIn("certificate verification failed", result["error"])
+
+    def test_health_check_reports_real_expired_tls_certificate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cert, key, expired = root / "cert.pem", root / "key.pem", root / "expired.pem"
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-subj", "/CN=app.test.invalid", "-addext", "subjectAltName=DNS:app.test.invalid",
+                "-keyout", str(key), "-out", str(cert),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([
+                "openssl", "x509", "-in", str(cert), "-signkey", str(key),
+                "-days", "0", "-out", str(expired),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.1)
+            with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(expired, key)
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    checks = dashboard.HealthChecks("127.0.0.1", server.server_port, ["app.test.invalid"],
+                                                     enabled=True, cafile=expired)
+                    result = checks.probe(checks.probes[0])
+                    self.assertFalse(result["reachable"])
+                    self.assertEqual(result["certificate_error"], "expired")
+                    self.assertIsNone(result["certificate_expires"])
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=3)
+
     def test_health_checks_verified_tls_statuses_sni_host_and_deadline(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -805,6 +805,12 @@ credentials/cookies and contribute to gateway counters and connection logs.
 2xx, 3xx, 401, and 403 are expected by default. “Reachable” means an expected HTTP response with a verified
 certificate, not authenticated app functionality; a redirect's destination is not checked. The table shows HTTP
 status, latency, last check, certificate expiry, and explicit TLS/network/status failures or stale results.
+For fresh verified results, the peer leaf certificate's expiry within 30 days is yellow and within 7 days is red;
+labels also convey the warning without relying on color. Other chain certificates do not get advance expiry
+warnings. Expired certificates fail TLS verification and are reported in red as an
+expired certificate in the chain, without an unverified follow-up connection. If the certificate date cannot be
+obtained or the result is stale, its expiry is unavailable rather than treated as healthy. Thresholds use the
+viewing device's clock, which must be accurate.
 The latest probe result can show a failure immediately; history confirms an outage only after two consecutive
 failed probes, beginning at the first failure. One successful probe records recovery. The tab shows the last
 history status change, the latest 100 changes from the past 30 days, and probe-based outage durations.

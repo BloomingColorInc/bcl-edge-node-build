@@ -182,6 +182,22 @@ function renderDeployment(data, sample, stale) {
   }
 }
 
+function certificateExpiry(item, available, now) {
+  if (!available) return {text: "Unavailable", className: ""};
+  if (item.certificate_error === "expired") {
+    return {text: "Expired certificate in chain · verification failed", className: "bad"};
+  }
+  if (!Number.isFinite(item.certificate_expires) || item.certificate_expires <= 0) {
+    return {text: "Unavailable", className: ""};
+  }
+  const date = new Date(item.certificate_expires * 1000).toLocaleDateString();
+  const remaining = item.certificate_expires - now;
+  if (remaining <= 0) return {text: `${date} · Expired`, className: "bad"};
+  if (remaining <= 7 * 86400) return {text: `${date} · Expires within 7 days`, className: "bad"};
+  if (remaining <= 30 * 86400) return {text: `${date} · Expires within 30 days`, className: "warning"};
+  return {text: date, className: ""};
+}
+
 function renderHealth(checks, stale) {
   const body = byId("app-health-results");
   body.replaceChildren();
@@ -191,20 +207,23 @@ function renderHealth(checks, stale) {
     : "Disabled. Enable per-app health checks using dashboard menu item 14.";
   const results = new Map((checks.results || []).map(item => [item.hostname, item]));
   const history = checks.history || {states: {}, events: [], error: "Health history unavailable."};
+  const now = Date.now() / 1000;
   for (const hostname of checks.hostnames || []) {
     const item = results.get(hostname);
-    const outdated = stale || !item || Date.now() / 1000 - item.checked > checks.interval_seconds + 30;
+    const outdated = stale || !item || now - item.checked > checks.interval_seconds + 30;
+    const certificate = certificateExpiry(item, checks.enabled && !outdated, now);
     const row = document.createElement("tr");
     const status = !checks.enabled ? "Disabled" : outdated ? "Unknown / stale" : item.reachable ? "Reachable" : "Failed";
     const values = [hostname + (item ? ` ${item.path}` : ""), status, outdated ? "—" : item.http_status ?? "—",
       outdated ? "—" : `${item.latency_ms} ms`, item ? new Date(item.checked * 1000).toLocaleString() : "Not checked",
       history.states[hostname] ? `${history.states[hostname].status} · ${new Date(history.states[hostname].since * 1000).toLocaleString()}` : "Unavailable",
-      outdated || !item.certificate_expires ? "—" : new Date(item.certificate_expires * 1000).toLocaleDateString(),
+      certificate.text,
       outdated ? "Waiting for a fresh check" : item.error || "Expected HTTP response; certificate verified"];
     values.forEach((value, index) => {
       const cell = document.createElement("td");
       cell.textContent = String(value);
       if (index === 1) cell.className = !checks.enabled || outdated ? "unknown" : item.reachable ? "good" : "bad";
+      if (index === 6) cell.className = certificate.className;
       row.appendChild(cell);
     });
     body.appendChild(row);
